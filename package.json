@@ -1,5 +1,5 @@
 {
-  "name": "my-app",
+  "name": "peertube",
   "private": true,
   "type": "module",
   "scripts": {

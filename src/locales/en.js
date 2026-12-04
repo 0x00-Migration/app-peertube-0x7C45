@@ -1,4 +1,4 @@
 export default {
-  intro: 'Edit index.html and src/main.js; acdev dev reloads the page.',
+  intro: 'Migration in progress: this is a placeholder page.',
   status: 'Language {language} · {time}',
 }

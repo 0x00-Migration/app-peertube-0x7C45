@@ -1,4 +1,4 @@
 export default {
-  intro: '编辑 index.html 和 src/main.js，acdev dev 会自动刷新页面。',
+  intro: '迁移进行中，这是占位页面。',
   status: '语言 {language} · {time}',
 }
