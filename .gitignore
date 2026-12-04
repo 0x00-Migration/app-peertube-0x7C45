@@ -1,2 +1,15 @@
 node_modules/
 .acde/
+# .acde-sdk/ is not ignored: package.json depends on file:./.acde-sdk, so CI needs it in the repository
+
+# secrets (this repository is public)
+.env
+.env.*
+*.pem
+*.key
+
+# logs and local files
+*.log
+.DS_Store
+.vscode/
+.idea/

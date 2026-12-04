@@ -20,7 +20,7 @@
   "optional": [],
   // services: desktop services the app uses (import 'acde:<name>'); not the name of a system module.
   "services": [],
-  // requests: the private requests the app accepts (another app calls open('my-app', { kind: '<name>' }));
+  // requests: the private requests the app accepts (another app calls open('peertube', { kind: '<name>' }));
   // schemes: the URL schemes whose links it opens (lower case, without the colon).
   "requests": [],
   "schemes": []
