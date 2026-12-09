@@ -57,6 +57,14 @@ test('sets the admin password and logs in', async () => {
     await logIn(app);
     await dismissWelcome(app);
     await expect(app.getByRole('link', { name: 'Overview', exact: true })).toBeVisible(); // Administration menu
+
+    // Patch 0004: the account's host is "acde.local" (no ":80"), so its handle is root@acde.local.
+    const account = await app.evaluate<{ host: string; url: string }>(
+      "fetch('/api/v1/accounts/root').then(r => r.json()).then(a => ({ host: a.host, url: a.url }))");
+    console.log(`account host: ${account.host}, url: ${account.url}`);
+    expect(account.host).toBe('acde.local');
+    expect(account.url).not.toContain(':80');
+    expect(await app.evaluate<boolean>("document.body.innerText.includes('root@acde.local:80')")).toBe(false);
     expect(unhandled(session)).toEqual([]);
   });
 }, TIMEOUT);
@@ -83,7 +91,7 @@ test('plays and seeks', async () => {
     const { title, watch } = await theVideo(session);
     await goto(app, watch);
     await expect(app.getByRole('heading', { name: title, level: 1 })).toBeVisible({ timeout: 30_000 });
-    const playing = await expectPlaying(app);
+    const playing = await expectPlaying(app, 30_000, session);
     expect(playing.duration).toBeGreaterThan(29);
     expect(playing.error).toBeNull();
 
@@ -205,7 +213,10 @@ test('a corrupt upload fails without crashing', async () => {
     writeFileSync(cut, bytes.subarray(0, Math.floor(bytes.length / 3)));
     const title = `E2E truncated ${RUN}`;
     await uploadVideo(session, cut, title);
+    // PeerTube transcodes what is there; it has been Published in every run (a failed job would show "Transcoding
+    // failed", which is not what a user should get here).
     const state = await waitForState(app, title, /^(Published|Transcoding failed)$/);
+    expect(state).toBe('Published');
     console.log(`truncated upload: ${state}`);
 
     // The backend kept running: same process, PeerTube answers, nothing unhandled.

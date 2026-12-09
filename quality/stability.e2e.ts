@@ -4,11 +4,12 @@
 // (PEERTUBE_QUALITY=1); skipped otherwise (they take minutes and ~1 GB of temporary space). Screenshots go to
 // $PEERTUBE_QUALITY_OUT when it is set.
 import { expect, test } from 'acdev/test';
-import { mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   APP, backendLines, backendPids, ensureAdmin, expectPlaying, FFMPEG, goto, isLoggedIn, keepEvidence, launchApp, menuLink,
-  pageErrors, playerState, processesOf, RUN, makeVideo, seekToMiddle, unhandled, uploadVideo, videoRow, waitForState,
+  pageErrors, pastStartingPage, playerState, processesOf, RUN, makeVideo, seekToMiddle, unhandled, uploadVideo, videoRow,
+  waitForState,
   type AppSession,
 } from '../e2e/helpers';
 
@@ -118,7 +119,7 @@ test.if(ENABLED)('data is kept across a full quit; closing the last window shuts
     await expect(app.getByRole('link', { name: title, exact: true }).first()).toBeVisible({ timeout: 15_000 });
     await goto(app, watch);
     await expect(app.getByText(comment, { exact: true })).toBeVisible({ timeout: 30_000 });
-    await expectPlaying(app);
+    await expectPlaying(app, 30_000, session);
     note('after a full quit and reopen: logged in; the video (plays), the channel, the playlist with the video and the comment are there');
     await shot(session, 'data-after-reopen');
 
@@ -135,6 +136,7 @@ test.if(ENABLED)('data is kept across a full quit; closing the last window shuts
     expect(unhandled(session)).toEqual([]);
 
     const again = await session.acde.open(APP, { timeout: 90_000 });
+    await pastStartingPage(again);
     expect(await isLoggedIn(again)).toBe(true);
     await menuLink(again, 'Videos');
     await expect(videoRow(again, title)).toHaveCount(1, { timeout: 30_000 });
@@ -161,42 +163,92 @@ function makeLargeVideo(dir: string, minBytes: number): string {
   return big;
 }
 
+// Samples the runtime's resident memory and whether the app window is in the window table, about once a second, so a
+// window that goes away (or memory that runs off) shows when and at what size. `stop()` ends it and returns the samples.
+function sampler(session: AppSession, pid: number | undefined) {
+  const samples: { t: number; rss: number; open: boolean }[] = [];
+  const t0 = Date.now();
+  let running = true;
+  const loop = (async () => {
+    while (running) {
+      const open = await session.app.isOpen().catch(() => false);
+      samples.push({ t: Date.now() - t0, rss: rssMb(pid), open });
+      await new Promise(r => setTimeout(r, 1000));
+    }
+  })();
+  return {
+    samples,
+    summary: () => {
+      const max = samples.reduce((m, s) => Math.max(m, s.rss || 0), 0);
+      // A full navigation takes the window out of the window table for a moment (see afterReload in e2e/helpers.ts):
+      // single misses are expected; a long run of them would be a window that went away.
+      let run = 0, longest = 0;
+      for (const s of samples) { run = s.open ? 0 : run + 1; longest = Math.max(longest, run); }
+      return `${samples.length} samples, runtime max ${max} MB, ${samples.filter(s => !s.open).length} sample(s) during a` +
+        ` navigation gap, longest absence ${longest} sample(s)`;
+    },
+    tail: (n = 15) => samples.slice(-n).map(s => `+${s.t}ms ${s.rss}MB ${s.open ? 'open' : 'absent'}`).join(' | '),
+    stop: async () => { running = false; await loop; },
+  };
+}
+
+// PEERTUBE_LARGE_RUNS=N repeats the large-upload test N times, each in a fresh data directory (a repro loop for the
+// window that once went away after a large upload); the default is once.
+const LARGE_RUNS = Number(process.env.PEERTUBE_LARGE_RUNS ?? '1');
+
 test.if(ENABLED)('a 200 MB upload completes and plays', async ({ home }) => {
   const t0 = Date.now();
   const file = makeLargeVideo(home, 210 * 1024 * 1024);
   const size = statSync(file).size;
   note(`large file: ${(size / 1048576).toFixed(0)} MB, made in ${Date.now() - t0} ms`);
   expect(size).toBeGreaterThanOrEqual(200 * 1024 * 1024);
-  const title = `Large video ${RUN}`;
+  for (let run = 1; run <= LARGE_RUNS; run++) {
+    const runHome = LARGE_RUNS > 1 ? join(home, `run-${run}`) : home;
+    mkdirSync(runHome, { recursive: true });
+    if (LARGE_RUNS > 1) note(`--- large run ${run}/${LARGE_RUNS}`);
+    await largeRun(runHome, file, size, `Large video ${RUN}${LARGE_RUNS > 1 ? ` ${run}` : ''}`);
+    if (LARGE_RUNS > 1) rmSync(runHome, { recursive: true, force: true });
+  }
+}, TIMEOUT * Math.max(1, LARGE_RUNS));
 
+async function largeRun(home: string, file: string, size: number, title: string): Promise<void> {
   await withApp(home, async session => {
     const { app } = session;
     await ensureAdmin(app);
     const runtime = runtimePid(home);
-    note(`runtime pid ${runtime}: ${rssMb(runtime)} MB resident before the upload`);
-    const t1 = Date.now();
-    const watch = await uploadVideo(session, file, title);
-    note(`upload of ${(size / 1048576).toFixed(0)} MB done and saved in ${Date.now() - t1} ms; runtime ${rssMb(runtime)} MB`);
-    const t2 = Date.now();
-    note(`state: ${await waitForState(app, title, /^Published$/, 300_000)} ${Date.now() - t2} ms later`);
-    const stored = backendLines(session).some(l => /Optimize transcoding job .* ended|Web Video transcoding job .* ended/.test(l));
-    note(`transcoding job logged as ended: ${stored}`);
+    const watchdog = sampler(session, runtime);
+    try {
+      note(`runtime pid ${runtime}: ${rssMb(runtime)} MB resident before the upload`);
+      const t1 = Date.now();
+      const watch = await uploadVideo(session, file, title);
+      note(`upload of ${(size / 1048576).toFixed(0)} MB done and saved in ${Date.now() - t1} ms; runtime ${rssMb(runtime)} MB`);
+      const t2 = Date.now();
+      note(`state: ${await waitForState(app, title, /^Published$/, 300_000)} ${Date.now() - t2} ms later`);
+      const stored = backendLines(session).some(l => /Optimize transcoding job .* ended|Web Video transcoding job .* ended/.test(l));
+      note(`transcoding job logged as ended: ${stored}`);
 
-    await goto(app, watch);
-    await expect(app.getByRole('heading', { name: title, level: 1 })).toBeVisible({ timeout: 30_000 });
-    const t3 = Date.now();
-    const playing = await expectPlaying(app, 60_000);
-    note(`watch page: playing ${Date.now() - t3} ms after the page loaded (duration ${playing.duration.toFixed(0)} s);` +
-      ` runtime ${rssMb(runtime)} MB`);
-    const t4 = Date.now();
-    const seek = await seekToMiddle(session);
-    expect(Math.abs(seek.seeked[0] - playing.duration / 2)).toBeLessThan(playing.duration * 0.1);
-    const seeked = seek.seeked[0];
-    await expect.poll(async () => (await playerState(app)).currentTime, { timeout: 15_000, intervals: [100] })
-      .toBeGreaterThan(seeked + 0.2);
-    note(`seek: 'seeked' at ${seeked.toFixed(1)} s ${seek.ms[0]} ms after the press, playing on ${Date.now() - t4} ms after` +
-      ` the seek began; runtime ${rssMb(runtime)} MB`);
-    await shot(session, 'large-video-playing');
-    expect(unhandled(session)).toEqual([]);
+      await goto(app, watch);
+      await expect(app.getByRole('heading', { name: title, level: 1 })).toBeVisible({ timeout: 30_000 });
+      const t3 = Date.now();
+      const playing = await expectPlaying(app, 60_000, session);
+      note(`watch page: playing ${Date.now() - t3} ms after the page loaded (duration ${playing.duration.toFixed(0)} s);` +
+        ` runtime ${rssMb(runtime)} MB`);
+      const t4 = Date.now();
+      const seek = await seekToMiddle(session);
+      expect(Math.abs(seek.seeked[0] - playing.duration / 2)).toBeLessThan(playing.duration * 0.1);
+      const seeked = seek.seeked[0];
+      await expect.poll(async () => (await playerState(app)).currentTime, { timeout: 15_000, intervals: [100] })
+        .toBeGreaterThan(seeked + 0.2);
+      note(`seek: 'seeked' at ${seeked.toFixed(1)} s ${seek.ms[0]} ms after the press, playing on ${Date.now() - t4} ms after` +
+        ` the seek began; runtime ${rssMb(runtime)} MB`);
+      await shot(session, 'large-video-playing');
+      expect(unhandled(session)).toEqual([]);
+    } catch (error) {
+      note(`runtime and window, last samples: ${watchdog.tail()}`);
+      throw error;
+    } finally {
+      await watchdog.stop();
+      note(`watchdog: ${watchdog.summary()}`);
+    }
   });
-}, TIMEOUT);
+}

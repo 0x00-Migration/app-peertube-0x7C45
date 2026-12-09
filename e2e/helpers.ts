@@ -47,14 +47,23 @@ export function dataDirOf(home: string): string {
   return join(home, 'xdg-data', 'acde', 'apps', APP);
 }
 
-// A desktop with nothing on it: it only hosts the app's windows.
+// A desktop with nothing on it: it only hosts the app's windows. It logs what happens to them ("[e2e-desktop] window
+// open|close|crash|hang|responsive {…}", with the runtime's reason for a crash), so a window that really goes away
+// leaves a line in the session's output saying how. (A full navigation of the page sends none of these: see
+// afterReload.)
 function writeDesktop(dir: string): void {
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, 'acde.config.jsonc'), JSON.stringify({
     type: 'desktop', id: 'e2edesktop', label: 'E2E desktop', entry: 'index.html', services: {}, apps: [],
   }));
   writeFileSync(join(dir, 'index.html'),
-    '<!doctype html><html><head><meta charset="utf-8"><title>E2E desktop</title></head><body></body></html>');
+    '<!doctype html><html><head><meta charset="utf-8"><title>E2E desktop</title></head><body>' +
+    '<script type="module" src="./watch.js"></script></body></html>');
+  writeFileSync(join(dir, 'watch.js'), `import { windows } from 'acde:windows';
+for (const type of ['open', 'close', 'crash', 'hang', 'responsive']) {
+  windows.on(type, e => console.log('[e2e-desktop] window ' + type + ' ' + JSON.stringify(e)));
+}
+`);
 }
 
 // Starts the app (backend and one window) with everything under `home`. `env` adds to the session's environment.
@@ -76,6 +85,7 @@ export async function launchApp(home: string, env: Record<string, string> = {}, 
   let closed = false;
   try {
     const app = await acde.open(APP, { timeout: 90_000 });
+    await pastStartingPage(app);
     return {
       acde,
       app,
@@ -94,6 +104,17 @@ export async function launchApp(home: string, env: Record<string, string> = {}, 
     saveLog(acde);
     throw error;
   }
+}
+
+// The backend listens at once with a "starting" page (src/backend/starting.ts) that reloads itself into the setup page
+// or PeerTube's once that answers. Waits for that: the window shows the setup page or PeerTube's client, loaded.
+export async function pastStartingPage(app: AppWindow, timeoutMs = 90_000): Promise<void> {
+  const t0 = Date.now();
+  await afterReload(app, () => expect.poll(() => app.evaluate<boolean>(`document.readyState === 'complete' &&
+    !document.getElementById('acde-peertube-starting') &&
+    (document.title.includes('Set the administrator password') || !!document.querySelector('script[src*="/client/"]'))`),
+  { timeout: timeoutMs, intervals: [200] }).toBe(true), timeoutMs + 30_000);
+  console.log(`app page ready ${Date.now() - t0} ms after the window opened`);
 }
 
 // Runs `body` with a session on `home`; the session is closed even when the test fails, with evidence kept first.
@@ -119,9 +140,12 @@ function saveLog(acde: Acde): void {
   writeFileSync(join(root, `${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 6)}.log`), logText(acde));
 }
 
+// The session's output. acdev/test keeps it in `logs` (not in its typed API): if that ever changes, fail loudly rather
+// than let every log check pass on an empty text.
 function logText(acde: Acde): string {
   const logs = (acde as unknown as { logs?: { tail?: (n: number) => { text: string } } }).logs;
-  return logs?.tail ? logs.tail(1_000_000).text : '';
+  if (!logs?.tail) throw new Error('acdev/test: the session has no logs.tail(); the log checks cannot run');
+  return logs.tail(1_000_000).text;
 }
 
 // On a failure, what the test's own session showed (acdev test keeps evidence of the fixture's session only). Written
@@ -207,30 +231,55 @@ export function makeVideo(path: string, seconds: number): string {
 
 // Runs `check` (an assertion) until it passes while the page may be reloading: a locator used during a reload fails
 // at once with "the page went away"; that is retried, anything else is thrown.
-export async function afterReload(check: () => Promise<unknown>, timeoutMs = 60_000): Promise<void> {
+// Runs `check` again while it fails only because the page was reloading or navigating.
+//
+// During every full navigation (location.assign, a reload) the runtime takes the app's window out of its window table
+// until the new document starts loading: `app.isOpen()` is false and `acde.windows()` lists only the desktop for
+// ~0.1–0.3 s (over 1 s on a loaded machine), then the same window (same id) is back. No close/crash event is sent.
+// A request that lands in that gap fails ("the page went away", "no window w1"). Measured in the flake investigation
+// (.superpowers/sdd/plan/task-4-report.md): this gap, not a crash, is what made the window look "vanished" once.
+// So a missing window is waited for (NAV_GAP_MS); only a window that stays away is reported, at once, as gone.
+const TRANSIENT = /page went away|no window w\d+|closed the connection|loaded another document/i;
+const NAV_GAP_MS = 10_000;
+
+export async function afterReload(app: AppWindow, check: () => Promise<unknown>, timeoutMs = 60_000): Promise<void> {
   const end = Date.now() + timeoutMs;
   for (;;) {
     try {
       await check();
       return;
     } catch (error) {
-      if (!/page went away|no longer|closed the connection|navigat/i.test(String(error))) throw error;
-      if (Date.now() > end) throw error;
+      const navigating = TRANSIENT.test(String(error));
+      const open = await windowBack(app);
+      if (!open) throw new Error(`the app window is gone (absent for ${NAV_GAP_MS} ms, not a navigation): ${String(error)}`);
+      if (!navigating || Date.now() > end) throw error;
       await new Promise(r => setTimeout(r, 500));
     }
   }
 }
 
+// Whether the app's window is in the window table, waiting out a navigation's gap.
+async function windowBack(app: AppWindow): Promise<boolean> {
+  const end = Date.now() + NAV_GAP_MS;
+  for (;;) {
+    if (await app.isOpen().catch(() => false)) return true;
+    if (Date.now() > end) return false;
+    await new Promise(r => setTimeout(r, 100));
+  }
+}
+
 // Loads a path of the app in the window (as typing it in a browser's address bar would; the app has no address bar,
 // so a test reaches a page it already found through the UI, such as a video's watch page, this way).
+// The old document is marked first, so the wait below cannot pass on it (a reload of the same path looked done at once).
 export async function goto(app: AppWindow, path: string): Promise<void> {
   try {
-    await app.evaluate(`location.assign(${JSON.stringify(path)})`);
+    await app.evaluate(`window.__dopameOldDocument = true; location.assign(${JSON.stringify(path)})`);
   } catch (error) {
-    if (!/page went away|no longer|navigat/i.test(String(error))) throw error;
+    if (!TRANSIENT.test(String(error))) throw error;
   }
-  await afterReload(() => expect.poll(() => app.evaluate<string>('location.pathname + "|" + document.readyState'),
-    { timeout: 30_000 }).toBe(`${path.split('?')[0]}|complete`));
+  await afterReload(app, () => expect.poll(() => app.evaluate<string>(
+    '(window.__dopameOldDocument ? "old|" : "") + location.pathname + "|" + document.readyState'),
+  { timeout: 30_000 }).toBe(`${path.split('?')[0]}|complete`));
 }
 
 // PeerTube's own pages (not the setup page): the top bar's search box is there on every page.
@@ -251,7 +300,7 @@ export async function setAdminPasswordIfAsked(app: AppWindow): Promise<boolean> 
   await app.getByRole('textbox', { name: '再输一次 / Repeat it' }).fill(PASSWORD);
   await app.getByRole('button', { name: '设置并启动 / Set and start' }).click();
   // The page turns into PeerTube's once it listens (the first start runs the migrations: seconds).
-  await afterReload(() => expect(peertubeShown(app)).toBeVisible({ timeout: 90_000 }), 120_000);
+  await afterReload(app, () => expect(peertubeShown(app)).toBeVisible({ timeout: 90_000 }), 120_000);
   return true;
 }
 
@@ -300,7 +349,7 @@ export async function dismissWelcome(app: AppWindow, waitMs = 1500): Promise<voi
 export async function logOut(app: AppWindow): Promise<void> {
   await userMenu(app).click();
   await app.getByRole('button', { name: 'Log out', exact: true }).click();
-  await afterReload(() => expect(app.getByRole('link', { name: 'Login', exact: true })).toBeVisible({ timeout: 30_000 }));
+  await afterReload(app, () => expect(app.getByRole('link', { name: 'Login', exact: true })).toBeVisible({ timeout: 30_000 }));
 }
 
 // Logged in as root, on PeerTube's pages: sets the password on a fresh data directory, logs in when logged out.
@@ -352,12 +401,12 @@ export function videoRow(app: AppWindow, title: string) {
 export async function waitForState(app: AppWindow, title: string, state: RegExp = /^Published$/, timeoutMs = 120_000) {
   await menuLink(app, 'Videos');
   const heading = app.getByRole('heading', { name: 'My videos', level: 1 });
-  await afterReload(() => expect(heading).toBeVisible({ timeout: 30_000 }));
+  await afterReload(app, () => expect(heading).toBeVisible({ timeout: 30_000 }));
   const path = await app.evaluate<string>('location.pathname');
   const end = Date.now() + timeoutMs;
   for (;;) {
     let found = '';
-    await afterReload(async () => {
+    await afterReload(app, async () => {
       const row = videoRow(app, title);
       await expect(row).toHaveCount(1, { timeout: 30_000 });
       const cell = row.getByRole('cell').filter({ hasText: state });
@@ -370,7 +419,7 @@ export async function waitForState(app: AppWindow, title: string, state: RegExp 
     await new Promise(r => setTimeout(r, 2000));
     // A reload of this page (app.reload() would load the app's entry, "/", again).
     await goto(app, path);
-    await afterReload(() => expect(heading).toBeVisible({ timeout: 30_000 }));
+    await afterReload(app, () => expect(heading).toBeVisible({ timeout: 30_000 }));
   }
 }
 
@@ -383,16 +432,19 @@ export function playerState(app: AppWindow): Promise<PlayerState> {
 }
 
 // The watch page plays: the <video> has data (readyState ≥ 3) and its time moves on.
-export async function expectPlaying(app: AppWindow, timeoutMs = 30_000): Promise<PlayerState> {
+export async function expectPlaying(app: AppWindow, timeoutMs = 30_000, session?: AppSession): Promise<PlayerState> {
   try {
     await expect.poll(async () => (await playerState(app))?.readyState ?? 0, { timeout: timeoutMs }).toBeGreaterThanOrEqual(3);
   } catch (error) {
     const why = await app.evaluate<string>(`(() => { const v = document.querySelector('video');
       const p = document.querySelector('.video-js');
+      const b = v ? Array.from({ length: v.buffered.length }, (_, i) => [v.buffered.start(i), v.buffered.end(i)]) : null;
       return JSON.stringify({ src: v && v.currentSrc, srcAttr: v && v.getAttribute('src'), networkState: v && v.networkState,
-        error: v && v.error && v.error.code, player: p && p.className, sources: v && v.querySelectorAll('source').length }); })()`)
+        readyState: v && v.readyState, buffered: b, error: v && v.error && v.error.code, player: p && p.className,
+        sources: v && v.querySelectorAll('source').length }); })()`)
       .catch(e => String(e));
-    throw new Error(`the video did not load: ${why}\n${String(error)}`);
+    const errors = session ? pageErrors(session) : [];
+    throw new Error(`the video did not load: ${why}\npage errors: ${JSON.stringify(errors)}\n${String(error)}`);
   }
   const first = await playerState(app);
   if (first.paused) {

@@ -74,7 +74,7 @@ test.if(Boolean(XDG))('the installed package sets up, uploads, and keeps its dat
     expect(await isLoggedIn(app)).toBe(true);
     await goto(app, watch);
     await expect(app.getByRole('heading', { name: title, level: 1 })).toBeVisible({ timeout: 30_000 });
-    const playing = await expectPlaying(app);
+    const playing = await expectPlaying(app, 30_000, session);
     note(`after quit and reopen: logged in, "${title}" plays (t=${playing.currentTime.toFixed(2)} s)`);
     if (out) await app.screenshot({ path: join(out, 'installed-reopened.png') });
     expect(unhandled(session)).toEqual([]);
