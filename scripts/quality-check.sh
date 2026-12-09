@@ -1,5 +1,5 @@
 #!/bin/sh
-# The 「优秀」 stability checks, in about 20 minutes:
+# The 「优秀」 stability checks, in about 11 minutes:
 #
 #   1. the end-to-end tests (e2e/, `acdev test`) twice in a row on the same data directory: pass 1 starts from an empty
 #      one (setup page, root's password), pass 2 runs on the data pass 1 left (root exists, its videos, channels,

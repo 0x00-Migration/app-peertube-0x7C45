@@ -86,8 +86,8 @@ en-US、zh-Hans-CN 两种语言、共享资源和嵌入页，不要 `.map`，18 
 - **运行时请求**（`src/backend/runtime-requests.ts`）：经 Unix 套接字来的请求没有远端地址，express-rate-limit 每个请求都抛错，
   现在记为 `127.0.0.1`；运行时发的 `Host: localhost` 改成 `acde.local`，否则 `/api/v1/oauth-clients/local` 返回 403，没法登录。
 - **关机**（`src/backend/shutdown.ts`）：收到 SIGTERM / SIGINT 时先跑 PeerTube 自己的优雅关机（最多 1.2 秒，它最后的 `process.exit`
-  被拦下），再停 Valkey 和 PostgreSQL，整个过程不超过 2.7 秒（运行时 3 秒后 SIGKILL；实测约 0.1 秒）。开始监听之前出现未捕获异常就先停
-  服务再退出（让运行时重启），开始监听后只记日志（`src/backend/fatal.ts`），PeerTube 自己「出错就退出」的处理被换掉。
+  被拦下），再停 Valkey 和 PostgreSQL，整个过程不超过 2.7 秒（运行时 3 秒后 SIGKILL；实测约 0.1 秒）。开始监听之前出现未捕获异常、或 PeerTube 启动失败
+  自己 `process.exit` 非零码，都先停服务再退出（让运行时重启），开始监听后只记日志（`src/backend/fatal.ts`），PeerTube 自己「出错就退出」的处理被换掉。
 
 ### 构建步骤（`bun install` 的 `postinstall`：`scripts/postinstall.sh`）
 
@@ -167,8 +167,8 @@ en-US、zh-Hans-CN 两种语言、共享资源和嵌入页，不要 `.map`，18 
 bun install --frozen-lockfile   # 第一次会构建原项目，见「安装与使用」
 bun test                        # 适配层和构建的单元测试（会真的启动随包的 PostgreSQL / Valkey，用临时目录）
 scripts/patches.sh check        # 补丁都已打上 / 能按顺序打上
-acdev test e2e/                 # 核心功能的端到端测试，约 5 分钟
-scripts/quality-check.sh        # 稳定性检查，约 15～20 分钟（见下）
+acdev test e2e/                 # 核心功能的端到端测试，约 4 分钟
+scripts/quality-check.sh        # 稳定性检查，约 11 分钟（见下）
 ```
 
 **稳定性检查：** `scripts/quality-check.sh` 把上面 7 个测试连跑两遍（第一遍从空数据目录开始，第二遍用第一遍留下的数据），每遍之后：
