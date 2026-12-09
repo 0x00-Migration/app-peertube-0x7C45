@@ -1,0 +1,9 @@
+/* "Select the file to upload" (and every other .button-file: avatar, banner, thumbnail, caption, import files) is a
+   transparent <input type=file> laid over the button, with `font-size: 100px` (an old trick to make the input's own
+   Browse button fill the area). In the Dopame OS page runtime a click on a file input with that font size fires
+   `click` but opens no file chooser (a plain input of the same size and opacity with a normal font size opens it), so
+   no file could be picked. The font size only matters for that trick; the input stays transparent and covers the
+   button as before. */
+.button-file input[type=file] {
+  font-size: 1rem !important;
+}

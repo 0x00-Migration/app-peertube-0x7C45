@@ -11,7 +11,8 @@
 # The page runtime also ignores <base href="/client/<locale>/">: the relative src/href of index.html's scripts,
 # modulepreloads and stylesheets would resolve against / (and miss). They are made absolute
 # (src="main-X.js" -> src="/client/en-US/main-X.js") in upstream/client/dist/<locale>/index.html, which PeerTube
-# serves; done in place, every run, and a no-op once done.
+# serves; done in place, every run, and a no-op once done. The same for the url("./media/…") of the fonts in the
+# inlined critical CSS (without it, every page below / asked for /w/media/… and got 404 fonts).
 #
 # Hard links when the file system allows them (same files, no extra disk), a copy otherwise. The client's stamp is
 # copied along; when it matches, nothing is done.
@@ -25,10 +26,11 @@ dst="$root/vendor/web/client"
 
 for loc in en-US zh-Hans-CN; do
   f="$src/$loc/index.html"
-  sed -E 's#(<(script|link)[^>]* (src|href)=")([A-Za-z0-9_.-]+\.(js|css)")#\1/client/'"$loc"'/\4#g' "$f" > "$f.tmp"
-  if cmp -s "$f" "$f.tmp"; then rm -f "$f.tmp"; else mv "$f.tmp" "$f"; echo "web-public: absolute script/style URLs in $loc/index.html"; fi
-  if grep -Eq '<(script|link)[^>]* (src|href)="[A-Za-z0-9_.-]+\.(js|css)"' "$f"; then
-    echo "web-public: ERROR: relative script/style URLs left in $f" >&2; exit 1
+  sed -E -e 's#(<(script|link)[^>]* (src|href)=")([A-Za-z0-9_.-]+\.(js|css)")#\1/client/'"$loc"'/\4#g' \
+    -e 's#url\("\./media/#url("/client/'"$loc"'/media/#g' "$f" > "$f.tmp"
+  if cmp -s "$f" "$f.tmp"; then rm -f "$f.tmp"; else mv "$f.tmp" "$f"; echo "web-public: absolute script/style/font URLs in $loc/index.html"; fi
+  if grep -Eq '<(script|link)[^>]* (src|href)="[A-Za-z0-9_.-]+\.(js|css)"|url\("\./' "$f"; then
+    echo "web-public: ERROR: relative script/style/font URLs left in $f" >&2; exit 1
   fi
 done
 if [ -f "$dst/.dopame-stamp" ] && cmp -s "$src/.dopame-stamp" "$dst/.dopame-stamp"; then

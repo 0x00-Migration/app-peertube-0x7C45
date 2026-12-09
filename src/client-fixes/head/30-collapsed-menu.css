@@ -1,0 +1,8 @@
+/* The collapsed left menu (the publish page collapses it, and so does a narrow window) is `position: fixed;
+   width: auto`, so as wide as its content. Its Publish button is an inline-block with `width: 100%`. Browsers treat
+   that percentage as auto while they measure the menu's content; the Dopame OS page runtime takes it as 100% of the
+   window, so the collapsed menu covered the whole page (the upload form was under it and could not be clicked). The
+   button keeps its own width there instead (42 px for a 52 px menu; in browsers it fills the menu, about 44 px). */
+.menu-container.collapsed .publish-button .action-button {
+  width: auto !important;
+}

@@ -1,0 +1,10 @@
+/* PeerTube centers modals on wide screens with `.modal:before { vertical-align: middle; content: " "; height: 100% }`
+   (no display, so an inline pseudo-element: browsers ignore the height of an inline box, and a line holding only
+   collapsible white space has no height). The Dopame OS page runtime gives an inline ::before its `height` (also
+   with `content: none`), so every modal started with a line as high as the window and the dialog was drawn below it,
+   off screen: the page only dimmed (the backdrop) and the "Welcome, dear administrator" dialog, confirms, the playlist
+   picker … could not be seen. Bootstrap's .modal-dialog-centered already centers the dialog, so the pseudo-element is
+   not generated at all (!important: these fixes come first in <head>, before the client's own stylesheet). */
+.modal::before {
+  display: none !important;
+}

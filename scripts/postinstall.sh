@@ -5,6 +5,7 @@
 #   1. scripts/build-upstream.sh   PeerTube server: fetch, patch, install, tsc build, production node_modules
 #   2. scripts/client-release.sh   PeerTube web client from the release tarball (en-US, zh-Hans-CN)
 #      scripts/web-public.sh       the client again in vendor/web/client, as the app's public files (ES modules)
+#      scripts/head-fixes.ts       the page fixes of src/client-fixes/head inlined at the top of the index.html files
 #   3. scripts/valkey.sh           Valkey (Redis) server built from source
 #   4. scripts/ffmpeg.sh           static ffmpeg + ffprobe
 #   5. PostgreSQL check            @embedded-postgres/linux-x64 is a dependency of this package; its own postinstall
@@ -17,6 +18,7 @@ root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 sh "$root/scripts/build-upstream.sh"
 sh "$root/scripts/client-release.sh"
 sh "$root/scripts/web-public.sh"
+bun "$root/scripts/head-fixes.ts"
 sh "$root/scripts/valkey.sh"
 sh "$root/scripts/ffmpeg.sh"
 

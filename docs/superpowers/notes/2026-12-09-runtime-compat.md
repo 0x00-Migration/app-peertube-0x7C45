@@ -1,0 +1,136 @@
+# Runtime compatibility (Task 3)
+
+Problems found while driving the five core features in `acdev dev --headless` (acdev 1.2.3, runtime `acde/1.1.1`),
+each with a repro in the page (`acdev eval`) and the fix. Habitica's notes
+(`../app-habitica-0x7C45/docs/superpowers/notes/2026-12-04-runtime-compat.md`) list the other known quirks (no
+Service Worker / MediaSource, `confirm()` false, `display: contents`, cross-origin keep-alive hang); none of those
+showed up in the PeerTube flows below.
+
+## Where the client fixes live
+
+The client is the prebuilt release, not patched. Its fixes are in `src/client-fixes/head/` (`*.js`, `*.css`) and
+`scripts/head-fixes.ts` (run by `postinstall.sh` after `web-public.sh`) inlines them, in file-name order, between
+`<!-- dopame head fixes … -->` markers right after `<meta charset>` of `upstream/client/dist/<locale>/index.html`, the
+page PeerTube serves. So they run before every script of the client, and they cannot be lost from the admin UI.
+
+`instance.customizations.javascript` (Task 2's `src/client-fixes/*.js` in `production.yaml`) was not used for them:
+
+- the client `eval()`s it only after Angular has booted and loaded `/api/v1/config`: too late for the zone.js fix (1);
+- saving the admin "Customizations" form writes `instance.customizations` to `local-production.json`, which overrides
+  `production.yaml` from then on. Checked: with the customizations emptied through `PUT /api/v1/config/custom` (what
+  the form does) and a reload, the page still has `data-dopame=1`, a working `MutationObserver` and the modal fix.
+
+## 1. Non-enumerable DOM members: `top.observe is not a function`, dead video player
+
+**Symptom.** Every page logged `TypeError: top.observe is not a function at Frame.followScheme (acde-runtime:/page.js)`.
+Separately, the watch page showed a black player without controls; the video never started.
+
+**Evidence.**
+
+- `Frame.followScheme` (the runtime's own code, after the page loaded) does `new page.MutationObserver(cb).observe(…)`.
+- `window.MutationObserver` was zone.js's stand-in (`__zone_symbol__MutationObserver` is the original):
+  `Object.getOwnPropertyNames(MutationObserver.prototype)` → `["constructor"]`; the original has `observe`,
+  `disconnect`, `takeRecords`, all with `enumerable: false`; `for (k in new Original(cb))` lists nothing.
+  `IntersectionObserver` and `FileReader` stand-ins had no methods either (FileReader: no `readAsArrayBuffer`, no
+  `addEventListener`). `ResizeObserver` (not wrapped by zone.js) was fine.
+- zone.js `patchClass()` copies an instance's members found with `for…in`; WebIDL members are enumerable in browsers.
+- `for (k in new Event('x'))` → only `NONE, CAPTURING_PHASE, AT_TARGET, BUBBLING_PHASE`:
+  `Object.getOwnPropertyDescriptor(Event.prototype, 'type').enumerable === false`.
+- video.js copies each DOM event with `for…in` (`fixEvent`) and looks its handlers up by `event.type`, which the copy
+  lacked: a `loadstart` dispatched on the `<video>` reached a plain listener but none of video.js's
+  (`player.tech_.trigger('loadstart')` did, and started playback). The player waited for `loadstart` to autoplay
+  (`waitToPlay_` set) forever.
+
+**Root cause.** Runtime: methods and attributes of DOM interfaces (Event and the observer classes at least) are not
+enumerable, unlike browsers (WebIDL). Not zone.js, not a missing observer class.
+
+**Fix.** `head/10-enumerable-dom-members.js`: before any client script, the members of the prototypes of `Event`, every
+`*Event` interface, `MutationObserver`, `WebKitMutationObserver`, `IntersectionObserver`, `FileReader` and their bases
+(`EventTarget`) are made enumerable. ECMAScript built-ins are not touched.
+
+**After.** No console errors on any page (`acdev console --level errors` empty through the whole run); the stand-ins have
+their methods; the watch page autoplays (`paused: false`, `readyState: 4`, `currentTime` advancing) and the control bar
+reacts to the mouse.
+
+## 2. Modals drawn below the window
+
+**Symptom.** After the first admin login the page only dimmed; the "Welcome to PeerTube, dear administrator" dialog
+was not visible (it is in the accessibility tree).
+
+**Evidence.** The `.modal-dialog` was at `y = 896` in an 868 px high window; a `<div>` prepended to the
+`ngb-modal-window` landed at `y = 868`. PeerTube's CSS has `@media (min-width: 800px) { .modal:before { vertical-align:
+middle; content: " "; height: 100% } }` (no `display`, so inline). Repro: a box whose `::before` is
+`content: " "; height: 300px` puts its first child at `offsetTop` 300 (browsers: 0; an inline `<span style="height:
+300px"> </span>` gives 0 in the runtime too); with `content: none` still 300; with `display: none` 0.
+
+**Root cause.** Runtime: an inline `::before` gets its `height` (and is generated even with `content: none`).
+
+**Fix.** `head/20-modal-before.css`: `.modal::before { display: none !important }` (Bootstrap's
+`.modal-dialog-centered` centers the dialog anyway). After: dialog at `y = 28`, drawn (screenshot
+`f1-welcome-modal.png`); confirms and the playlist dropdown are visible.
+
+## 3. Collapsed menu covering the page
+
+**Symptom.** The publish page (it collapses the left menu) showed only the menu icons across the full width; the upload
+button was under it (`act` → "covered by another element").
+
+**Evidence.** `.menu-container.collapsed` is `position: fixed; width: auto` (shrink-to-fit) and was 1440 px wide. Hiding
+the Publish button made it 52 px. The button's `<a class="action-button">` is `display: inline-block; width: 100%`.
+Repro: `<div style="position:fixed"><a style="display:inline-block;width:100%">hi</a></div>` is 1440 px wide in the
+runtime (a block child with `width: 100%` gives 13 px, as in browsers).
+
+**Root cause.** Runtime: a percentage width of an inline-block counts as the window width when the container's
+shrink-to-fit width is measured (browsers treat it as auto there).
+
+**Fix.** `head/30-collapsed-menu.css`: in the collapsed menu that button is `width: auto`. After: menu 52 px, upload
+form usable (screenshot `f2-upload-page.png`).
+
+## 4. File chooser never opens from "Select the file to upload"
+
+**Symptom.** `acdev choose open <file>` then a click on the button: `click` reached the input, but no `change`, no file.
+
+**Evidence.** The input is PeerTube's `.button-file input[type=file]`: transparent, absolute over the button,
+`font-size: 100px`. A test input of the same size: plain → picker answered, `change` with 1 file; `opacity: 0` → works;
+`text-align: end` → works; `font-size: 100px` → `click` only, at any point of the input (4 positions tried).
+
+**Root cause.** Runtime: a click on a file input with a large font size does not open the chooser (probably the click
+must land on the input's inner Browse button, which that font size moves out of the box).
+
+**Fix.** `head/40-file-input.css`: `font-size: 1rem` for those inputs (they stay transparent over the button). After:
+the same click opens the chooser, the upload starts at once (`?publishedId=…`). This also covers the avatar, banner,
+thumbnail and caption buttons, which use the same class.
+
+## 5. Fonts 404 below `/`
+
+`index.html` inlines critical CSS with `url("./media/SourceSans3VF-….woff2")`; the runtime ignores `<base href>`, so on
+`/w/<id>` it asked for `/w/media/…` (404, two console errors per watch page load). `scripts/web-public.sh` now makes
+those URLs absolute (`/client/<locale>/media/…`) along with the script and style URLs, and fails if a relative
+`url("./…")` is left.
+
+## 6. External links
+
+Links to other sites are `<a target="_blank">`. The runtime hands such a link to a browser app (`window.openUrl`); a
+session without one (single-app `acdev dev`) refuses: `window.openUrl: acdev: window.openUrl is not supported in this
+session`. A link without a target would navigate the app window away from PeerTube.
+`head/50-external-links.js` (runtime only, by user agent): a plain left click on a link to another origin (or
+`mailto:`) and `window.open(<other origin>)` go to `acde:open` `open({ kind: 'open-link', url })` (capability
+`openFiles`, as Habitica's patch 0010), which opens the system's default browser; if that rejects, the old
+`window.open()` path runs. Checked in the headless session: a click on "Discover more platforms" leaves the window on
+PeerTube and calls `acde:open`, which this session also refuses (`apps.open is not supported in this session`, logged as a
+warning); the browser itself opening is to be checked on Dopame OS (Task 4's VM check). Same-origin `target=_blank` links
+("Watch the video") load in the same window, which is fine.
+
+## Observations (no fix needed)
+
+- **Video loading.** The runtime's `<video>` fetches the whole file in one `GET` (200, 23 MB in 0.5 s for a 60 s 720p
+  file), not with `Range`; PeerTube answers `Range` with 206 (`fetch` with `Range: bytes=1000-1999` → 206,
+  `Content-Range: bytes 1000-1999/245623`). Seeking works (it is local data); very large files would be read whole.
+- `HTMLMediaElement.currentSrc` stays `""` with `preload="none"` until loading starts (browsers set it at resource
+  selection). video.js copes now that it gets its events.
+- `eventPhase` at the target is reported as 3 (bubbling) instead of 2.
+- Accounts show as `root@acde.local:80`: `WEBSERVER.HOST` strips only `:443` (production `REMOTE_SCHEME.HTTP` is
+  `https`). Cosmetic; a one-line server patch (`sanitizeHost(…, CONFIG.WEBSERVER.SCHEME)`) would fix it — not done here
+  (upstream rebuild was in use by the Task 2 fixes at the time).
+- Views count as `0` right after playing: PeerTube posts `/views` (204) and aggregates them later. Not a runtime issue.
+- In `acdev dev`, a change under `backend.files` (including `src/client-fixes`) restarts the backend and reloads the
+  window, which shows "Failed to fetch" for a moment. Development only.

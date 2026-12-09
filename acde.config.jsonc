@@ -55,7 +55,9 @@
   // picks for it; name public places in fs.roots, and declaring one is what gives the app access to it:
   // "fs": { "roots": ["documents"] }
   // (desktop, documents, downloads, music, pictures, videos).
-  "capabilities": {},
+  // openFiles: links to other sites open in the system's default browser through acde:open
+  // (src/client-fixes/head/50-external-links.js).
+  "capabilities": { "openFiles": true },
   // optional: capabilities the app can run without; they are not imported statically but taken with
   // await import('acde:<name>'), which rejects where the platform lacks them.
   "optional": [],
