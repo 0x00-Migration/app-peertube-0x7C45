@@ -128,14 +128,18 @@ check_alone() { # $1 = label, $2 = logs dir
   fi
 }
 
-# Other acdev processes of this project (an `acdev dev` or `acdev test` started from it): refused at the start.
+# Other acdev processes of this project (an `acdev dev` or `acdev test` started from it): refused at the start. An
+# acdev process is one with an argument that is the acdev launcher (…/acdev) or its CLI (…/lib/acdev/dist/cli.js); a
+# shell whose command line merely mentions acdev is not one.
 project_acdev() {
   for p in /proc/[0-9]*; do
     [ "${p#/proc/}" = "$$" ] && continue
-    cmd=$({ tr '\0' ' ' < "$p/cmdline"; } 2>/dev/null || true)
-    case "$cmd" in *acdev*) ;; *) continue ;; esac
+    is_acdev=$({ tr '\0' '\n' < "$p/cmdline"; } 2>/dev/null | grep -cE '(^|/)acdev$|/lib/acdev/dist/cli\.js$' || true)
+    [ "${is_acdev:-0}" -gt 0 ] || continue
     cwd=$(readlink "$p/cwd" 2>/dev/null || true)
-    case "$cwd" in "$root" | "$root"/*) echo "${p#/proc/} $cmd" | cut -c1-200 ;; esac
+    case "$cwd" in
+      "$root" | "$root"/*) echo "${p#/proc/} $({ tr '\0' ' ' < "$p/cmdline"; } 2>/dev/null)" | cut -c1-200 ;;
+    esac
   done
 }
 
