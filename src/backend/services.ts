@@ -1,5 +1,5 @@
 // Bundled PostgreSQL and Valkey, run as child processes of the backend on AF_UNIX sockets only.
-// Copied from the Misskey app (app-misskey-0x7C45 commit c42a8b7, src/backend/services.ts); keep the two in step.
+// Copied from the Misskey app (app-misskey-0x7C45 commit 91965be, src/backend/services.ts: adds the AbortSignal option); keep the two in step.
 //
 // Layout in the data directory:
 //   <dataDir>/pg/       PostgreSQL cluster (initdb on the first start, into pg.init-<pid>/ then renamed, so a crash
@@ -56,6 +56,13 @@ export interface ServicesOptions {
 	log?: (line: string) => void;
 	startTimeoutMs?: number; // default 60 s (first start includes initdb)
 	stopTimeoutMs?: number; // before SIGKILL; default 1 s (stop() returns within it + 0.4 s)
+	// Aborted (the backend is shutting down while the services start): startServices stops what it started so far and
+	// rejects. The services run detached, so nothing else would stop them.
+	signal?: AbortSignal;
+}
+
+function checkAborted(signal: AbortSignal | undefined) {
+	if (signal?.aborted) throw new Error('[services] start aborted: shutting down');
 }
 
 export interface Services {
@@ -366,9 +373,11 @@ async function initCluster(pgBin: string, pgDir: string, user: string, log: (lin
 }
 
 // Retries `attempt` until it succeeds, the child exits, or the deadline passes.
-async function until<T>(what: string, child: Child, deadline: number, attempt: () => Promise<T>): Promise<T> {
+async function until<T>(what: string, child: Child, deadline: number, attempt: () => Promise<T>,
+	signal?: AbortSignal): Promise<T> {
 	let last: unknown;
 	while (Date.now() < deadline) {
+		checkAborted(signal);
 		if (!child.running) throw new Error(`${child.name} exited (${await child.exited}) before ${what}`);
 		try {
 			return await attempt();
@@ -451,6 +460,7 @@ export async function startServices(opts: ServicesOptions): Promise<Services> {
 	const name = lockName(opts.dataDir);
 
 	while (true) {
+		checkAborted(opts.signal);
 		const server = await listen(name);
 		if (server) return own(server, opts, log, user, database, extensions, deadline);
 		// Another backend owns the services: wait for its answer (it may still be starting them).
@@ -461,6 +471,7 @@ export async function startServices(opts: ServicesOptions): Promise<Services> {
 				await pgQuery(answer.pgSocketDir, user, 'postgres', ['SELECT 1'], 2000);
 				const pong = await valkeyCommand(answer.redisSocket, 'PING', 2000);
 				if (pong !== '+PONG') throw new Error(`valkey answered ${pong}`);
+				checkAborted(opts.signal);
 				log(`[services] reusing the services of backend ${answer.pid} (${answer.pgSocketDir}, ${answer.redisSocket})`);
 				return reuse(answer, socket);
 			} catch (error) {
@@ -530,9 +541,11 @@ async function own(
 		if (process.getuid?.() === 0) throw new Error('PostgreSQL does not run as root');
 		mkdirSync(opts.socketDir, { recursive: true, mode: 0o700 });
 		mkdirSync(valkeyDir, { recursive: true, mode: 0o700 });
+		checkAborted(opts.signal);
 		await endOrphans(pgDir, valkeyDir, log);
 		await initCluster(opts.pgBin, pgDir, user, log);
 		chmodSync(pgDir, 0o700);
+		checkAborted(opts.signal);
 
 		// A postmaster SIGKILLed on its own can leave children that still hold its shared memory for a moment; postgres
 		// then refuses to start, so a start that ends at once is tried again.
@@ -541,10 +554,10 @@ async function own(
 				'-D', pgDir, '-k', opts.socketDir, '-c', 'listen_addresses=', '-c', 'unix_socket_permissions=0700',
 			], log);
 			try {
-				await until('accepting connections', postgres, deadline, () => pgQuery(opts.socketDir, user, 'postgres', ['SELECT 1'], 2000));
+				await until('accepting connections', postgres, deadline, () => pgQuery(opts.socketDir, user, 'postgres', ['SELECT 1'], 2000), opts.signal);
 				break;
 			} catch (error) {
-				if (postgres.running || attempt >= 3 || Date.now() >= deadline) throw error;
+				if (postgres.running || attempt >= 3 || Date.now() >= deadline || opts.signal?.aborted) throw error;
 				log(`[services] ${(error as Error).message}; trying again`);
 				await endOrphans(pgDir, valkeyDir, log);
 				await sleep(500);
@@ -565,6 +578,7 @@ async function own(
 				extensions.map(e => `CREATE EXTENSION IF NOT EXISTS "${e}"`), 30_000);
 		}
 
+		checkAborted(opts.signal);
 		valkey = startChild('valkey', opts.valkeyBin, [
 			'--port', '0', '--unixsocket', redisSocket, '--unixsocketperm', '700', '--dir', valkeyDir,
 			'--appendonly', 'yes', '--save', '', '--daemonize', 'no',
@@ -573,7 +587,8 @@ async function own(
 		await until('answering PING', vk, deadline, async () => {
 			const pong = await valkeyCommand(redisSocket, 'PING', 2000);
 			if (pong !== '+PONG') throw new Error(`valkey answered ${pong}`); // -LOADING while it reads the AOF
-		});
+		}, opts.signal);
+		checkAborted(opts.signal);
 
 		const lost = new Promise<string>(resolve => {
 			for (const child of [pg, vk]) {

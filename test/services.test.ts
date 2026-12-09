@@ -322,6 +322,25 @@ describe('services', () => {
 		expect(await valkeyCommand(s.redisSocket, 'PING')).toBe('+PONG');
 	}, T);
 
+	test('aborted while starting (the backend shuts down): stops what it started and rejects', async () => {
+		const e = env();
+		const abort = new AbortController();
+		const starting = startServices({
+			dataDir: e.data, socketDir: e.sockets, pgBin: pgBinDir(), valkeyBin: valkeyBin(), pgUser: 'tester', pgDatabase: 'app',
+			log: line => e.lines.push(line), signal: abort.signal,
+		});
+		const t0 = Date.now();
+		while (!pgPids(e).length && Date.now() - t0 < 30_000) await Bun.sleep(20);
+		expect(pgPids(e).length).toBeGreaterThan(0);
+		abort.abort();
+		await expect(starting).rejects.toThrow(/aborted/);
+		expect(pgPids(e)).toEqual([]);
+		expect(valkeyPids(e)).toEqual([]);
+		// The next start owns the data dir again.
+		const s = await start(e);
+		expect(s.owner).toBe(true);
+	}, T);
+
 	test('a socket directory too long for AF_UNIX is refused up front', async () => {
 		const e = env();
 		const long = `/tmp/${'x'.repeat(100)}`;

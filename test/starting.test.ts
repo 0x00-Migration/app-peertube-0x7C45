@@ -3,7 +3,7 @@ import http from 'node:http';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { STARTING_MARKER, startingServer, type StartingServer } from '../src/backend/starting';
+import { NO_PROGRESS_MS, STARTING_HTML, STARTING_MARKER, startingServer, startupDeadline, type StartingServer } from '../src/backend/starting';
 
 let dir = '';
 let running: StartingServer | undefined;
@@ -38,9 +38,20 @@ describe('starting server', () => {
     expect(html).toContain("fetch('/api/v1/config'");
     const apiRes = await fetch('http://acde.local/api/v1/config', { unix: sock } as RequestInit);
     expect(apiRes.status).toBe(503);
-    expect(await apiRes.json()).toEqual({ error: 'starting' });
+    expect(await apiRes.json()).toEqual({ error: 'starting', phase: '' });
+    s.setPhase('PostgreSQL / Valkey…');
+    const later = await fetch('http://acde.local/api/v1/config', { unix: sock } as RequestInit);
+    expect(await later.json()).toEqual({ error: 'starting', phase: 'PostgreSQL / Valkey…' });
     const head = await fetch('http://acde.local/videos/browse', { unix: sock, method: 'HEAD' } as RequestInit);
     expect(head.status).toBe(503);
+  });
+
+  test('the page shows the phase, and a notice after a while without progress that a new phase hides', () => {
+    expect(STARTING_HTML).toContain('id="phase"');
+    expect(STARTING_HTML).toContain('id="slow"');
+    expect(STARTING_HTML).toContain(`Date.now() - changed > ${NO_PROGRESS_MS} ? 'block' : 'none'`);
+    expect(STARTING_HTML).toContain('taking longer than expected');
+    expect(NO_PROGRESS_MS).toBe(60_000);
   });
 
   test('a failed bind is no uncaught error and close still resolves', async () => {
@@ -76,5 +87,16 @@ describe('starting server', () => {
     await s.close();
     expect(s.server.listening).toBe(false);
     expect(existsSync(sock)).toBe(false);
+  });
+});
+
+describe('startup deadline', () => {
+  test('fires once after the limit unless cancelled', async () => {
+    let fired = 0;
+    startupDeadline(50, () => fired++);
+    const cancel = startupDeadline(50, () => fired += 10);
+    cancel();
+    await new Promise(r => setTimeout(r, 150));
+    expect(fired).toBe(1);
   });
 });

@@ -52,13 +52,14 @@ export interface ShutdownOptions {
   exit?: (code: number) => void;
 }
 
-// Runs the shutdown once, however many signals arrive. Exit code 0 also when stop() fails or takes too long: there is
-// nothing to restart, and the runtime counts a non-zero exit as a crash.
-export function makeShutdown(options: ShutdownOptions): { (signal: string): Promise<void>; readonly started: boolean } {
+// Runs the shutdown once, however many signals arrive. Exit code 0 (also when stop() fails or takes too long: there is
+// nothing to restart, and the runtime counts a non-zero exit as a crash), or `code` when the caller asks for a restart
+// (src/server.ts: a start that did not finish in time exits 1).
+export function makeShutdown(options: ShutdownOptions): { (signal: string, code?: number): Promise<void>; readonly started: boolean } {
   const log = options.log ?? (line => console.log(line));
   const exit = options.exit ?? (code => process.exit(code));
   let started = false;
-  const run = async (signal: string) => {
+  const run = async (signal: string, code = 0) => {
     if (started) return;
     started = true;
     log(`[peertube] ${signal}: shutting down`);
@@ -72,7 +73,7 @@ export function makeShutdown(options: ShutdownOptions): { (signal: string): Prom
     } catch (error) {
       log(`[peertube] shutdown: ${error instanceof Error ? error.message : String(error)}; exiting`);
     }
-    exit(0);
+    exit(code);
   };
   return Object.defineProperty(run, 'started', { get: () => started }) as typeof run & { readonly started: boolean };
 }

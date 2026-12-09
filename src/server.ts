@@ -14,7 +14,7 @@ import {
 import { pgQuery, startServices, type Services } from './backend/services';
 import { fixRuntimeRequests } from './backend/runtime-requests';
 import { serveSetup } from './backend/setup-page';
-import { startingServer, type StartingServer } from './backend/starting';
+import { startingServer, startupDeadline, type StartingServer } from './backend/starting';
 import { closeServer, interceptExit, makeShutdown } from './backend/shutdown';
 import { loadState, saveState, type State } from './backend/state';
 
@@ -26,10 +26,21 @@ const PEERTUBE_STOP_MS = 1200;
 const SERVICES_STOP_MS = 1000;
 const SETUP_DRAIN_MS = 500;
 const PORT = Number(process.env.PORT) || 3000;
+// The setup page or PeerTube must listen within this long after the backend started (restarts: 4–8 s here; PeerTube
+// runs its migrations inside its own load, which we cannot watch, so the limit is generous). A start that hangs (a
+// service that never answers, a migration stuck on a lock) ends the backend with exit code 1 instead of leaving the
+// window on the starting page: the runtime then restarts it, or reports it after repeated crashes.
+const STARTUP_LIMIT_MS = Number(process.env.PEERTUBE_STARTUP_LIMIT_MS ?? 600_000);
 const PG_USER = 'peertube';
 const PG_DATABASE = 'peertube_prod';
 
 let services: Services | undefined;
+// The services' start while it runs: a shutdown meanwhile aborts it and waits for it to settle, then stops what it
+// returned (the services run detached; nothing else would stop them).
+let servicesStart: Promise<Services> | undefined;
+const startAbort = new AbortController();
+// Cancels the startup deadline (set in main()).
+let startedInTime: () => void = () => {};
 // The placeholder that answers from the first moment until the setup page or PeerTube listens (starting.ts).
 let starting: StartingServer | undefined;
 // What serves now: the setup page, then PeerTube. Replaced as the backend moves from one to the other.
@@ -45,9 +56,11 @@ let exitHook: ReturnType<typeof interceptExit> | undefined;
 const shutdown = makeShutdown({
   stop: async () => {
     exitHook = interceptExit();
+    startAbort.abort();
     await starting?.close();
     await stopCurrent();
-    await services?.stop();
+    const started = services ?? await servicesStart?.catch(() => undefined);
+    await started?.stop();
   },
   limitMs: SHUTDOWN_LIMIT_MS,
   exit: code => exitNow(code),
@@ -165,6 +178,7 @@ async function startPeerTube(dir: string, state: State, password?: string) {
         state.adminPasswordSet = true;
         saveState(dir, state);
       }
+      startedInTime();
       console.log('[peertube] PeerTube is listening');
     });
     this.once('error', error => onUncaughtException(error));
@@ -172,7 +186,7 @@ async function startPeerTube(dir: string, state: State, password?: string) {
     const placeholder = starting;
     starting = undefined;
     if (!placeholder) return listen.apply(this, args);
-    void placeholder.close().then(() => listen.apply(this, args));
+    void placeholder.close().then(() => listen.apply(this, args)).catch(error => onUncaughtException(error));
     return this;
   };
 
@@ -216,13 +230,22 @@ async function main() {
   const state = loadState(dir);
   // Listen at once: the runtime gives a backend about 10 s, PeerTube needs PostgreSQL, Valkey and its own boot first.
   starting = startingServer(server => server.listen(PORT, () => console.log('[peertube] starting page listening')));
+  startedInTime = startupDeadline(STARTUP_LIMIT_MS, () => {
+    if (shutdown.started || serving?.listening) return;
+    console.error(`[peertube] neither the setup page nor PeerTube listened within ${STARTUP_LIMIT_MS / 1000} s of the` +
+      " backend's start; exiting so the runtime restarts it");
+    void shutdown('start timed out', 1);
+  });
+  starting.setPhase('PostgreSQL / Valkey…');
   try {
-    services = await startServices({
+    servicesStart = startServices({
       dataDir: dir, socketDir: socketDir(), pgBin: pgBinDir(), valkeyBin: valkeyBin(),
       pgUser: PG_USER, pgDatabase: PG_DATABASE, pgExtensions: ['pg_trgm', 'unaccent'], stopTimeoutMs: SERVICES_STOP_MS,
-      log: line => console.log(line),
+      log: line => console.log(line), signal: startAbort.signal,
     });
+    services = await servicesStart;
   } catch (error) {
+    if (shutdown.started) return; // aborted by the shutdown, which stops what was started
     console.error('[peertube] cannot start PostgreSQL / Valkey:', error);
     process.exit(1);
   }
@@ -250,6 +273,8 @@ async function main() {
     state.adminPasswordSet = hasUsers;
     saveState(dir, state);
   }
+  if (shutdown.started) return;
+  starting?.setPhase('PeerTube…');
   if (hasUsers) return startPeerTube(dir, state);
   await starting?.close();
   starting = undefined;
@@ -259,6 +284,7 @@ async function main() {
     return startPeerTube(dir, state, password);
   });
   serving = setup;
+  setup.once('listening', () => startedInTime());
   setup.once('error', error => onUncaughtException(error));
   stopCurrent = async () => { await closeServer(setup, SETUP_DRAIN_MS); };
 }

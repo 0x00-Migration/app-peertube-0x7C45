@@ -68,6 +68,16 @@ describe('makeShutdown', () => {
     expect(lines).toEqual(['[peertube] SIGTERM: shutting down', '[peertube] shut down cleanly']);
   });
 
+  test('exits with the code asked for (a start that timed out), after the same clean stop', async () => {
+    const codes: number[] = [];
+    let stops = 0;
+    const shutdown = makeShutdown({ stop: async () => { stops++; }, limitMs: 1000, log: () => {}, exit: c => codes.push(c) });
+    await shutdown('start timed out', 1);
+    await shutdown('SIGTERM');
+    expect(stops).toBe(1);
+    expect(codes).toEqual([1]);
+  });
+
   test('exits 0 at the limit when stop hangs, and when stop fails', async () => {
     const codes: number[] = [];
     const lines: string[] = [];
