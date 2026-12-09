@@ -30,3 +30,19 @@ test('every download is sha256-pinned', () => {
     for (const name of names) expect(src).toMatch(new RegExp(`^${name}=[0-9a-f]{64}\\b`, 'm'))
   }
 })
+
+// LICENSE-BUNDLED.md quotes the shipped ffmpeg's configuration and the libraries of the build's notes (GPL source
+// offer): they must stay those of the binaries scripts/ffmpeg.sh installs.
+const ffmpeg = join(root, 'vendor/ffmpeg/bin/ffmpeg')
+test.skipIf(!Bun.file(ffmpeg).size)('LICENSE-BUNDLED.md quotes the shipped ffmpeg configuration and library versions', () => {
+  const doc = read('LICENSE-BUNDLED.md')
+  for (const bin of ['ffmpeg', 'ffprobe']) {
+    const version = Bun.spawnSync([join(root, 'vendor/ffmpeg/bin', bin), '-version']).stdout.toString()
+    const configuration = version.split('\n').find(l => l.startsWith('configuration: '))
+    expect(configuration).toBeDefined()
+    expect(doc).toContain(configuration!)
+  }
+  for (const m of read('licenses/ffmpeg-build-README.txt').matchAll(/^\s+(lib[\w-]+): (\S+)/gm)) {
+    expect(doc).toContain(`| ${m[1]} | ${m[2]} |`)
+  }
+})

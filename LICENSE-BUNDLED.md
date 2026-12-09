@@ -23,7 +23,53 @@ package (`acde.config.jsonc`, `backend.files`).
   with the version of every linked library: `licenses/ffmpeg-build-README.txt` (the release's `linux-x64.README`).
 - Source: FFmpeg 7.0.2, https://ffmpeg.org/releases/ffmpeg-7.0.2.tar.xz; the build and its libraries are described at
   https://johnvansickle.com/ffmpeg/ and in `licenses/ffmpeg-build-README.txt`. This repository does not host a copy of
-  the source of FFmpeg and of every statically linked library (see the README's 「已知问题」).
+  the source of FFmpeg and of every statically linked library; it makes the written offer below instead.
+- Configuration, exactly as `ffmpeg -version` (and `ffprobe -version`) of the shipped binaries prints it:
+
+  ```
+  ffmpeg version 7.0.2-static https://johnvansickle.com/ffmpeg/  Copyright (c) 2000-2024 the FFmpeg developers
+  built with gcc 8 (Debian 8.3.0-6)
+  configuration: --enable-gpl --enable-version3 --enable-static --disable-debug --disable-ffplay --disable-indev=sndio --disable-outdev=sndio --cc=gcc --enable-fontconfig --enable-frei0r --enable-gnutls --enable-gmp --enable-libgme --enable-gray --enable-libaom --enable-libfribidi --enable-libass --enable-libvmaf --enable-libfreetype --enable-libmp3lame --enable-libopencore-amrnb --enable-libopencore-amrwb --enable-libopenjpeg --enable-librubberband --enable-libsoxr --enable-libspeex --enable-libsrt --enable-libvorbis --enable-libopus --enable-libtheora --enable-libvidstab --enable-libvo-amrwbenc --enable-libvpx --enable-libwebp --enable-libx264 --enable-libx265 --enable-libxml2 --enable-libdav1d --enable-libxvid --enable-libzvbi --enable-libzimg
+  ```
+
+- Statically linked libraries and tools, with the versions the build's notes (`licenses/ffmpeg-build-README.txt`,
+  build `ffmpeg-7.0.2-amd64-static.tar.xz`) state:
+
+  | Library | Version | Library | Version |
+  |---|---|---|---|
+  | libaom | 3.2.0-393-g402e264b94 | libfreetype | 2.9.1-3+deb10u1 |
+  | libass | 0.17.3 | libharfbuzz | 3.1.1 |
+  | libgme | 0.6.3 | libopenjpeg | 2.4.0 |
+  | libsrt | 1.4.4 | libalsa | 1.2.4 |
+  | libvpx | 1.11.0-30-g888bafc78 | libsoxr | 0.1.3 |
+  | libvmaf | 2.3.0 | libopus | 1.3.1 |
+  | libx264 | 0.164.3191 | libspeex | 1.2 |
+  | libx265 | 3.5+1-f0c1022b6 | libvorbis | 1.3.7 |
+  | libxvid | 1.3.7 | libmp3lame | 3.100 |
+  | libwebp | 0.6.1 | librubberband | 1.8.2 |
+  | libzimg | 3.0.3 | libvo-amrwbenc | 0.1.3-1+b1 |
+  | libzvbi | 0.2.36 | libopencore-amrnb | 0.1.3-2.1+b2 |
+  | libdav1d | 1.4.2 | libopencore-amrwb | 0.1.3-2.1+b2 |
+  | libgnutls | 3.7.2 | libtheora | 1.2.0alpha1+git |
+  | libfrei0r | 1.6.1-2 | libvidstab | 1.20 |
+
+  Built with gcc 8.3.0, yasm 1.3.0.36.ge2569, nasm 2.15.05. The configuration also enables fontconfig, GMP, FriBidi and
+  libxml2, and the build links glibc statically; the build's notes do not state their versions (the toolchain and the
+  `+deb10u1` FreeType suggest Debian 10 "buster" packages).
+
+### Written offer for the source of the bundled FFmpeg (GNU GPL version 3, section 6(b))
+
+For at least three years from 9 December 2026, and for as long as this repository distributes the package containing
+these binaries, the maintainers of this repository offer to give anyone who possesses the object code (the
+`ffmpeg` and `ffprobe` above, as shipped in the Dopame OS package of this app or produced by its `bun install`) a copy
+of the Corresponding Source of that object code: the source of FFmpeg 7.0.2 and of every library listed above at the
+listed versions, together with the configuration above, either on a durable physical medium customarily used for
+software interchange, for a price no more than the reasonable cost of physically performing this conveying, or by
+download from a network server at no charge.
+
+To ask for it, open an issue in this repository's GitHub issue tracker,
+https://github.com/0x00-Migration/app-peertube-0x7C45/issues, addressed to the maintainers of this repository,
+naming the package version (the commit) you have.
 
 ## Valkey 9.0.8
 
