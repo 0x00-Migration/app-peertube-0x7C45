@@ -102,9 +102,41 @@ check_logs() { # $1 = label, $2 = logs dir, $3 = sessions, $4 = backend starts, 
   fi
 }
 
-# Uncaught errors ("page error") and unhandled rejections of the pages.
+# Uncaught errors ("page error"), unhandled rejections of the pages, and errors Angular's ErrorHandler logged (a failed
+# navigation, e.g. a lazy route whose module did not load: "E acde js: ERROR …").
 page_errors() { # $1 = logs dir
-  if [ -d "$1" ]; then grep -h -E 'page error|[Uu]nhandled rejection' "$1"/*.log 2>/dev/null | grep -v 'peertube#backend' || true; fi
+  if [ -d "$1" ]; then
+    grep -h -E 'page error|[Uu]nhandled rejection|E acde js: ERROR' "$1"/*.log 2>/dev/null | grep -v 'peertube#backend' || true
+  fi
+}
+
+# Every acdev session of this project (the test's own included) watches the project's files and rebuilds its shared
+# build (~/.cache/acdev/dev/<project>-<hash>/) on any change, even of a note such as .superpowers/…/progress.md, and a
+# second `acdev dev` / `acdev test` of the project rebuilds it when it starts. A rebuild under a running app breaks it
+# (its page cannot load its lazy modules: "… is not a local file"; PostgreSQL loses files of its share/ directory).
+# That is not the app failing: the run is invalid, and says so. Do not edit the project while the script runs.
+rebuilt_under_us() { # $1 = logs dir
+  if [ -d "$1" ]; then grep -h -E 'acdev: rebuilt|failed to build|build failed: ENOTEMPTY' "$1"/*.log 2>/dev/null || true; fi
+}
+check_alone() { # $1 = label, $2 = logs dir
+  _r=$(rebuilt_under_us "$2")
+  if [ -z "$_r" ]; then pass "$1: the build stayed the same during the run (no file changed, no other acdev session of the project)"
+  else
+    fail "$1: the project's build was rebuilt during the run (a file of the project changed, or another acdev session" \
+      "of it started): the run is invalid; run it again without touching the project:"
+    echo "$_r" | cut -c1-200 | head -n 5
+  fi
+}
+
+# Other acdev processes of this project (an `acdev dev` or `acdev test` started from it): refused at the start.
+project_acdev() {
+  for p in /proc/[0-9]*; do
+    [ "${p#/proc/}" = "$$" ] && continue
+    cmd=$({ tr '\0' ' ' < "$p/cmdline"; } 2>/dev/null || true)
+    case "$cmd" in *acdev*) ;; *) continue ;; esac
+    cwd=$(readlink "$p/cwd" 2>/dev/null || true)
+    case "$cwd" in "$root" | "$root"/*) echo "${p#/proc/} $cmd" | cut -c1-200 ;; esac
+  done
 }
 
 # Processes of the data directories of this run (PostgreSQL and Valkey run in them, ffmpeg names their files), and
@@ -125,6 +157,14 @@ leftovers() {
   done
 }
 
+busy=$(project_acdev)
+if [ -n "$busy" ]; then
+  echo "quality-check: another acdev session of this project is running; stop it first (all sessions of a project share"
+  echo "one build, which a second session rebuilds under the first):"
+  echo "$busy"
+  exit 2
+fi
+
 for n in 1 2; do
   t0=$(date +%s)
   dir="$out/pass$n"
@@ -136,10 +176,11 @@ for n in 1 2; do
   else
     fail "pass $n: acdev test e2e/ failed: $(summary "$dir/test.log"); see $dir/test.log"
   fi
-  grep -E '^(setup page shown|"E2E video|played to|truncated upload|navigator.language)' "$dir/test.log" | sed 's/^/      /' || true
+  grep -E '^(setup page shown|"E2E video|played to|embed page|truncated upload|navigator.language)' "$dir/test.log" | sed 's/^/      /' || true
   # 7 tests, one of them ("posts a comment that survives restart") with two sessions: 8 sessions, 8 backend starts.
   sessions=$(find "$dir/logs" -name '*.log' 2>/dev/null | wc -l)
   check_logs "pass $n" "$dir/logs" 8 8 2
+  check_alone "pass $n" "$dir/logs"
   hits=$(page_errors "$dir/logs")
   if [ -z "$hits" ]; then pass "pass $n: no page error in the logs of $sessions app sessions"
   else fail "pass $n: page errors:"; echo "$hits" | cut -c1-300 | head -n 20; fi
@@ -170,6 +211,7 @@ all_passed "$dir/test.log" || fail "stability: not every check ran and passed"
 sed -n 's/^quality: /      /p' "$dir/test.log"
 # Three sessions (create; reopen, close the last window and open it again: two backend starts; the large upload).
 check_logs stability "$dir/logs" 3 4 0
+check_alone stability "$dir/logs"
 hits=$(page_errors "$dir/logs")
 if [ -z "$hits" ]; then pass "stability: no page error"
 else fail "stability: page errors:"; echo "$hits" | cut -c1-300 | head -n 20; fi
