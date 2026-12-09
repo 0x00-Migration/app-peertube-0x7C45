@@ -18,10 +18,15 @@ env:
 jobs:
   check:
     runs-on: ubuntu-24.04
+    # The graders' flow: a fresh checkout without submodules (the postinstall fetches upstream/ itself),
+    # bun install --frozen-lockfile, acdev build; plus the unit tests and the patch check.
     # bun install runs the postinstall (scripts/postinstall.sh): it fetches upstream, builds the PeerTube server with
-    # Bun, downloads the release client and ffmpeg (sha256-pinned) and builds Valkey with gcc/make. Bun, git, curl and
-    # a C toolchain only; no Node needed. See scripts/test-build.sh for the timing on a dev machine.
-    timeout-minutes: 30
+    # Bun, downloads the release client (35 MB tarball) and ffmpeg (2 x 29 MB, sha256-pinned) and builds Valkey with
+    # gcc/make. Bun, git, curl and a C toolchain only; no Node needed. scripts/test-build.sh on a fresh clone with an
+    # empty download cache took 297 s and 267 s on a dev machine (2026-12-09). bun test starts the real PostgreSQL and
+    # Valkey. Disk: the build needs ~2 GB (upstream dev install ~650 MB, prod node_modules, ffmpeg 153 MB, .acde/
+    # ~540 MB); the runner has far more free.
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -34,7 +39,15 @@ jobs:
           curl -fsSL https://dl.0x00.community/agentcomputer/acdev/install.sh | sh -s -- --version "$ACDEV_VERSION" --no-modify-path
           echo "$HOME/.acdev/bin" >> "$GITHUB_PATH"
       - run: acdev --version
+      # Bun's download cache only (packages of the root and upstream lockfiles); the build itself always runs.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock', 'patches/0001-bun-lockfile.patch', 'scripts/upstream-commit') }}
+          restore-keys: bun-${{ runner.os }}-
       - run: bun install --frozen-lockfile
+      - run: bun test
+      - run: scripts/patches.sh check
       - run: acdev check --platform linux
       - run: acdev build
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

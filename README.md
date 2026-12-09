@@ -1,10 +1,10 @@
 # PeerTube for Dopame OS
 
-> **当前状态：搭框架。** 原项目已作为子模块固定在 v8.3.2，迁移工作还没开始，现在打出来的包只是一个占位页面。
-> 下面「改了什么」「服务」各节写的是计划，标着「计划」的条目还没做；做完一条改一条，并对应到 `patches/` 里的补丁。
-
-把视频平台 [PeerTube](https://github.com/Chocobozzz/PeerTube) 迁移成 Dopame OS 应用：上传、转码、播放、频道、播放列表、
-评论和任务队列都在本机运行，PostgreSQL、Redis、ffmpeg 随应用一起带上，不用另外安装。联邦（和其他实例互通）不在本次范围内。
+把视频平台 [PeerTube](https://github.com/Chocobozzz/PeerTube) 迁移成 Dopame OS 应用：管理员登录、上传视频并等转码完成、
+播放和拖动进度、频道和播放列表、评论都在本机运行。PostgreSQL、Valkey（Redis 的开源分支）和 ffmpeg / ffprobe 随应用一起带上，
+数据库和缓存只走 AF_UNIX 套接字，不用另外安装，也不开 TCP 端口。原项目的服务端原样构建，前端用官方发布包里构建好的；
+对服务端的改动都是 `patches/` 里的补丁，对前端的改动是一组在页面最前面运行的小修正（`src/client-fixes/head/`），
+外加一层很薄的后端入口（`src/`）。联邦（和其他实例互通）、HLS、直播、P2P 不在本次范围内，见「已知问题」。
 
 ## 原项目
 
@@ -16,56 +16,168 @@
 
 选 v8.3.2 而不是最新的 v9.0.0：v9.0.0 是 2026-12-03 刚发的大版本，v8.3.x 是已经稳定的发布线。
 
-原项目在 `upstream/`（git 子模块，固定在上面的提交）。对它的改动都在 `patches/`，构建时由 `scripts/patches.sh apply` 打上去，不直接改原项目源码。
-按 AGPL-3.0，本仓库的全部改动以同一许可证公开。
+原项目在 `upstream/`（git 子模块，固定在上面的提交）。对它的改动都在 `patches/`，构建时由 `scripts/patches.sh apply` 打上去，
+不直接改原项目源码。
 
 ## 改了什么
 
-| 补丁 | 改了什么 | 为什么 | 状态 |
-|---|---|---|---|
-| — | 转码默认只出「网页视频」（直接 MP4），关掉 HLS | Dopame OS 页面里没有 MediaSource，HLS 播放不了 | 计划 |
-| — | 播放器关掉 P2P（WebRTC）和 WebTorrent 追踪器 | Dopame OS 页面里没有 WebRTC | 计划 |
-| — | 后端启动时初始化并拉起随包的 PostgreSQL、Redis，数据库连接改走 AF_UNIX 套接字；ffmpeg、ffprobe 改用随包的程序 | 应用里自带数据库、缓存和转码工具，不对外开端口 | 计划 |
-| — | 站点地址（`webserver`）按页面来源 `http://acde.local` 配置 | Dopame OS 应用页面的来源固定是它 | 计划 |
-| — | 首次启动时让使用者在页面里设置管理员密码 | 原项目把随机生成的 root 密码打在后端日志里，应用里看不到 | 计划 |
-| — | 前端产物、迁移脚本、语言包用 `backend.files` 随应用带上；数据、上传和转码文件写应用数据目录 | 后端打成单文件后按目录读的文件要单独列出；安装目录只读 | 计划 |
-| — | 外部链接和分享链接交给系统浏览器打开 | 应用窗口没有地址栏 | 计划 |
+### 对原项目的补丁（`patches/`，每个补丁的提交说明里有详细原因和检查方法）
 
-`bcrypt` 6.0.0 已经是 N-API 扩展，计划先验证它在 Bun 下能否加载；不能的话换成 `bcryptjs`，到时补进上表。
+| 补丁 | 改了什么 | 为什么 |
+|---|---|---|
+| `0001-bun-lockfile` | 提交 Bun 从 `pnpm-lock.yaml` 迁移出的 `bun.lock`；`package.json` 的 workspaces 只留 `packages/*` 和 `server`，去掉只给前端用的 `patchedDependencies`（video.js、tinykeys） | 只用 Bun 构建（不用 Node、pnpm），`bun install --frozen-lockfile` 每次装同样的版本。前端不从源码构建（见下），去掉 Angular 那一整套依赖后锁文件从 2450 个包减到 1503 个，开发依赖 1.2 GB → 653 MB |
+| `0002-shipped-locales-fallback` | 某种语言的前端 `index.html` 不存在时，改用默认语言 en-US 的 | 包里只带 en-US 和 zh-Hans-CN 两种语言的前端；浏览器要别的语言（`Accept-Language`、cookie 或 `/fr/…` 路径）时原来读不到文件，返回 500 |
+| `0003-no-initial-password-log` | 安装程序只在密码是自己随机生成时才把它写进日志 | 本应用让使用者在设置页里选 root 密码，通过 `PT_INITIAL_ROOT_PASSWORD` 交给 PeerTube；原来它会把这个密码明文写进标准输出和 `storage/logs/peertube.log` |
+| `0004-webserver-host-default-port` | 本实例的 host 去掉的是自己 scheme 的默认端口（http 去 `:80`），而不是固定去 `:443` | 应用跑在 `http://acde.local:80`，原来所有账号都显示成 `root@acde.local:80`；现在是 `root@acde.local`（`/api/v1/accounts/root` 的 `host` 是 `acde.local`，端到端测试检查）。https + 443 时结果不变 |
+| `0010-no-ytdlp-update-without-imports` | 关着视频导入（`import.videos.http`）时，不再每天去 `api.github.com` 查并下载 yt-dlp | 本应用关掉了导入，yt-dlp 永远用不上；原来它在启动几秒后就会联网下载。每次运行时读设置，管理员打开导入后照常更新 |
+
+### 前端的修正（`src/client-fixes/head/`，不是补丁）
+
+前端用的是 PeerTube 官方发布包 `peertube-v8.3.2.tar.xz` 里构建好的（`scripts/client-release.sh` 下载并校验 sha256，只取
+en-US、zh-Hans-CN 两种语言、共享资源和嵌入页，不要 `.map`，18 MB）。不从源码构建的原因：Angular 前端构建需要一整套
+开发依赖（锁文件多约 950 个包），而发布包里的前端就是同一份 v8.3.2 源码构建出来的。
+
+所以前端的问题不改源码，而是在 `src/client-fixes/head/` 里写小修正，由 `scripts/head-fixes.ts`（`postinstall` 运行）
+按文件名顺序内联到两个 `index.html` 的 `<head>` 最前面（`<meta charset>` 之后，带标记，可重复运行），比前端的任何脚本都早执行。
+没用 PeerTube 的「自定义 JavaScript / CSS」（`instance.customizations`）：它在 Angular 启动之后才执行，太晚；而且管理员在后台
+保存这个表单就会把它覆盖掉。
+
+「页面运行时」指 Dopame OS 的页面运行时（在 acdev 1.2.3 / `acde/1.1.1` 里复现；每个问题的证据和最小复现见
+`docs/superpowers/notes/2026-12-09-runtime-compat.md`）。
+
+| 文件 | 改了什么 | 为什么 |
+|---|---|---|
+| `00-dopame.js` | 在 `<html>` 上设 `data-dopame` 标记 | 测试用来确认修正已经加载 |
+| `10-enumerable-dom-members.js` | 把 `Event`、各种 `*Event`、`EventTarget`、`MutationObserver`、`IntersectionObserver`、`FileReader` 原型上的成员设为可枚举（浏览器按 WebIDL 本来就是） | 页面运行时里这些成员不可枚举。zone.js 用 `for…in` 复制成员，包出来的 `MutationObserver` 没有 `observe`（每页报 `top.observe is not a function`），`FileReader` 没有 `readAsArrayBuffer`；video.js 用 `for…in` 复制事件，丢了 `type`，播放器收不到任何事件：黑屏、没有控制条、不播放 |
+| `20-modal-before.css` | `.modal::before { display: none }` | 页面运行时给行内的 `::before` 算上了 `height: 100%`，所有对话框都被推到窗口下面看不见（例如管理员首次登录的欢迎框） |
+| `30-collapsed-menu.css` | 折叠菜单里的「发布」按钮 `width: auto` | 页面运行时把收缩宽度的固定定位盒子里 `width: 100%` 的行内块按整个窗口宽算，发布页折叠的菜单盖住了整个页面 |
+| `40-file-input.css` | PeerTube 透明文件输入框（`.button-file input`）的字号改成 `1rem` | 原来是 `font-size: 100px`，页面运行时里点它只触发 `click`，不打开文件选择框，没法选文件上传（头像、封面、字幕按钮同理） |
+| `50-external-links.js` | 只在页面运行时里：左键点到别的站点的链接（和 `mailto:`）、`window.open(别的站点)` 交给 `acde:open` 的 `open({ kind: 'open-link' })`（能力 `openFiles`），由系统默认浏览器打开；失败时退回原来的 `window.open` | 应用窗口没有地址栏：没有 `target` 的链接会把应用窗口本身导航走；`target=_blank` 的链接交给浏览器应用，没有浏览器应用的会话会拒绝 |
+
+另外 `scripts/web-public.sh` 把两个 `index.html` 里脚本、样式和字体（`url("./media/…")`）的相对地址改成绝对地址
+（`/client/<语言>/…`）：页面运行时不认 `<base href>`，否则 `/w/<id>` 这类页面上字体 404。
+
+### 适配层（`src/`，不是补丁）
+
+- **薄后端入口 `src/server.ts`**：立刻在 `PORT` 上监听一个「PeerTube 正在启动」页（`src/backend/starting.ts`）→ 启动随包的
+  PostgreSQL 和 Valkey（`src/backend/services.ts`）→ 在数据目录写 `config/production.yaml`（`src/backend/config.ts`）→ 设置环境变量
+  `NODE_CONFIG_DIR`（原项目的 `default.yaml` + 数据目录的配置）、`PEERTUBE_LOCAL_CONFIG`、`NODE_ENV=production`、
+  `FFMPEG_PATH` / `FFPROBE_PATH`、`TMPDIR` → 第一次启动显示设置页，之后在本进程里 `import` 原项目构建出的
+  `upstream/dist/server.js`。原项目的代码不经过 acdev 打包，构建产物和裁剪后的生产依赖通过 `backend.files` 原样带进包。
+- **启动页**：运行时只给后端约 10 秒开始监听，PeerTube（加上 PostgreSQL、Valkey）在质量检查里重启时要 4～8 秒才监听，负载高或首次
+  启动时更久，窗口会停在「Failed to fetch」。现在后端立刻监听（约 70 ms），页面先看到中英双语的「正在启动」页（HTTP 503，显示当前步骤：
+  PostgreSQL / Valkey 还是 PeerTube），它轮询 `/api/v1/config`，PeerTube 能应答后自己刷新；PeerTube 调 `listen()` 时这个页先让出
+  同一个套接字。60 秒没有进展时页面提示「启动比预期慢，可以退出再打开」；启动 600 秒后设置页和 PeerTube 都还没监听，后端退出
+  （让运行时重启；`PEERTUBE_STARTUP_LIMIT_MS` 可改，放这么宽是因为 PeerTube 的数据库迁移在它自己的加载里跑）。启动途中收到关机信号时，
+  已经启动的服务也会停掉。
+- **设置页和管理员密码**（`src/backend/setup-page.ts`、`src/setup/index.html`）：原项目第一次启动时随机生成 root 密码，只打在日志里，
+  应用里看不到。现在数据库里还没有用户时，先显示中英双语的设置页，让使用者给 `root` 设密码（PeerTube 自己的规则：8～50 个字符、不超过
+  72 字节；另外不许首尾空格），提交后设置页关掉，PeerTube 在同一个套接字上启动，用 `PT_INITIAL_ROOT_PASSWORD`（原项目
+  `installer.ts` 支持）创建 root，PeerTube 开始监听后这个环境变量就删掉。密码只以 bcrypt 散列存在 PeerTube 的数据库里：不写配置、
+  不写日志（补丁 `0003`）、不写 `state.json`。PeerTube 首次启动失败时设置页提示重新设置。要不要显示设置页由数据库里有没有用户决定。
+- **生成的配置**（每次启动重写，手改会被覆盖）：`webserver` 是 `http://acde.local:80`（应用页面的来源）；数据库走套接字目录（trust 认证，
+  无密码），Redis 走 Valkey 套接字；19 个 `storage.*` 路径都在数据目录下；转码开、只出网页视频（MP4），HLS、直播关；关掉：联邦、
+  tracker / P2P、geo_ip、检查新版本、插件索引、远程搜索和搜索索引、HTTP 和 torrent 导入、频道同步、自动关注、联系表单、视频工作室、
+  转写；`trust_proxy` 为空。
+- **强制本机设置**：管理员在后台改的设置写在数据目录的 `config/local-production.json`，它优先于 `production.yaml`。每次启动时把其中
+  `transcoding.hls.enabled`、`transcoding.web_videos.enabled`、`transcoding.enabled`、`live.enabled` 改回本应用需要的值并记一行日志
+  （HLS 和直播在页面运行时里放不了，见「已知问题」）；管理员的其他设置不动。
+- **运行时请求**（`src/backend/runtime-requests.ts`）：经 Unix 套接字来的请求没有远端地址，express-rate-limit 每个请求都抛错，
+  现在记为 `127.0.0.1`；运行时发的 `Host: localhost` 改成 `acde.local`，否则 `/api/v1/oauth-clients/local` 返回 403，没法登录。
+- **关机**（`src/backend/shutdown.ts`）：收到 SIGTERM / SIGINT 时先跑 PeerTube 自己的优雅关机（最多 1.2 秒，它最后的 `process.exit`
+  被拦下），再停 Valkey 和 PostgreSQL，整个过程不超过 2.7 秒（运行时 3 秒后 SIGKILL；实测约 0.1 秒）。开始监听之前出现未捕获异常就先停
+  服务再退出（让运行时重启），开始监听后只记日志（`src/backend/fatal.ts`），PeerTube 自己「出错就退出」的处理被换掉。
+
+### 构建步骤（`bun install` 的 `postinstall`：`scripts/postinstall.sh`）
+
+每一步把输入的哈希记下来，没变就跳过（第二次 `bun install` 每步都是「up to date」）。
+
+1. `scripts/build-upstream.sh`：`upstream/` 为空时自己取（`git submodule update --init --depth 1`，带重试，不改全局 git 配置）→ 打补丁 →
+   `bun install --frozen-lockfile --ignore-scripts` → `bun --bun` 跑 `tsc -b` + `tsc-alias` 构建服务端，再照原项目
+   `scripts/build/server.sh` 复制文件 → 只装生产依赖 → 裁剪（P2P / webtorrent、其他平台的预编译文件、文档等）→ 检查每个原生扩展都在白名单里
+   且是 N-API（Bun 能加载）。
+2. `scripts/client-release.sh`：下载官方发布包（sha256 `93103439…64ac13`，带重试和断点续传），只解出要的前端文件。
+3. `scripts/web-public.sh`：把前端硬链接到 `vendor/web/client/`，作为应用自己的文件（`"public"`）；页面运行时只从应用文件加载 ES 模块。
+   同时把 `index.html` 里的地址改成绝对地址。
+4. `scripts/head-fixes.ts`：把 `src/client-fixes/head/` 内联进 `index.html`（见上）。
+5. `scripts/valkey.sh`：从固定的源码包编译 Valkey 9.0.8（校验 sha256），`make BUILD_TLS=no USE_SYSTEMD=no`，strip。
+6. `scripts/ffmpeg.sh`：下载静态构建的 ffmpeg / ffprobe 7.0.2（两个文件都校验 sha256，带重试），见「许可证」。
+7. PostgreSQL 18.7 来自 npm 包 `@embedded-postgres/linux-x64@18.7.0-beta.19`（预编译，带自己的库）。它的安装脚本出错也不报，所以
+   `postinstall.sh` 再跑一次 `postgres`、`initdb`、`pg_ctl --version`，失败就停下。
+
+只需要 Bun、git、curl、gcc / make（编译 Valkey）；不需要 Node、pnpm（`scripts/test-build.sh` 在 PATH 里没有 node 的情况下验证）。
 
 ## 服务
 
 **随包带的：**
 
-| 服务 | 版本 | 通信方式 |
-|---|---|---|
-| PostgreSQL | 计划 17（与原项目 `support/docker/production/docker-compose.yml` 一致） | AF_UNIX 套接字：`unix_socket_directories` 设为 `$ACDE_APP_SOCKETS`，套接字文件 `.s.PGSQL.5432` |
-| Redis | 计划 8（与原项目 `support/docker/production/docker-compose.yml` 一致） | AF_UNIX 套接字：`unixsocket` 设为 `$ACDE_APP_SOCKETS/redis.sock` |
-| ffmpeg / ffprobe | 计划 ≥ 4.3（原项目要求） | 由后端按需作为子进程调用，不监听端口 |
-
-PostgreSQL 和 Redis 由后端作为子进程启动；首次启动时在应用数据目录里初始化（PostgreSQL `initdb`）。关闭应用时随后端一起退出。
+| 服务 | 版本 | 通信方式 | 存在哪 |
+|---|---|---|---|
+| PostgreSQL | 18.7（原项目 docker-compose 用 17） | AF_UNIX：`$ACDE_APP_SOCKETS/.s.PGSQL.5432`（`listen_addresses=''`，套接字权限 0700），用户 `peertube`，数据库 `peertube_prod`，扩展 `pg_trgm`、`unaccent` | `<数据目录>/pg` |
+| Valkey | 9.0.8（Redis 协议兼容；原项目用 Redis） | AF_UNIX：`$ACDE_APP_SOCKETS/redis.sock`（`--port 0`） | `<数据目录>/valkey`（AOF） |
+| ffmpeg / ffprobe | 7.0.2（静态构建；原项目要求 ≥ 4.3） | 由 PeerTube 按需作为子进程调用，不监听 | — |
 
 **现场安装的：** 无。
+
+- PostgreSQL 和 Valkey 由后端启动，放在自己的进程组里：运行时关窗口时给后端的进程组发 SIGTERM，服务不会被同时杀掉，而是由后端按顺序停
+  （PostgreSQL 用 SIGINT 快速关机，Valkey SIGTERM，超时 SIGKILL）。
+- 首次启动在数据目录里 `initdb`（先建在临时目录再改名，中途被杀不会留下半个库）；之后复用。
+- 同一个数据目录只能有一个后端拥有这两个服务（抽象 Unix 套接字当锁，持有者死了内核自动释放）；上一个后端被 SIGKILL 后留下的
+  PostgreSQL / Valkey，下一次启动时按「可执行文件 + 工作目录」认出来先停掉，再正常启动（单元测试 `test/services.test.ts` 用真实的程序测）。
+  这部分代码和 Misskey 迁移共用（`src/backend/services.ts` 来自 app-misskey-0x7C45）。
 
 ## 核心功能怎么验
 
 编号对应推荐清单里 PeerTube 的核心功能。
 
 1. **管理员登录**
-   全新安装后打开应用 → 按提示设置管理员密码 → 用 `root` 和这个密码登录。
-   应看到：登录成功，右上角菜单里有「管理」。
+   全新安装后打开应用（先看到几秒「PeerTube 正在启动…」页）→ 设置页里给 `root` 设密码（输两次）→ 点「设置并启动 / Set and start」→ PeerTube 首页出来后
+   点 Login，用 `root` 和这个密码登录。
+   应看到：登录成功，菜单里有 Administration；账号显示为 `@root@acde.local`。
 2. **上传视频并等转码完成**
-   点「发布」→ 选一个本机 MP4 视频上传 → 等待处理。
-   应看到：处理完成后视频页可以播放，不再显示「转码中」。
+   点 Publish →「Select the file to upload」选一个本机 MP4 → 出现「File uploaded!」后填标题点 Save → 打开 My videos。
+   应看到：几秒后这个视频的状态是「Published」。
 3. **播放并拖动进度**
-   在视频页播放 → 把进度条拖到中间。
-   应看到：从拖到的位置继续播放，画面和声音正常。
+   打开这个视频 → 自动开始播放 → 在进度条中间点一下。
+   应看到：从点的位置继续播放。
 4. **频道和播放列表**
-   在「我的库」里新建一个频道 → 新建一个播放列表 → 把第 2 步的视频加进播放列表。
-   应看到：频道页能看到新频道；播放列表里有这个视频，点进去能播放。
+   Channels → Create video channel，填名字保存 → Playlists → Create playlist → 在视频页点 SAVE，勾上这个播放列表。
+   应看到：「Video added in …」，播放列表页里有这个视频。
 5. **发评论**
-   在视频页下方发一条评论。
-   应看到：评论出现在评论区；关掉应用再打开，评论还在。
+   在视频页「Add comment...」里写一条评论，点 Comment → 完全退出应用再打开，回到这个视频。
+   应看到：评论还在，也还是登录状态。
+
+**自动验证：** `e2e/core.e2e.ts` 的 7 个测试在真实的页面运行时里操作界面（测试视频用随包的 ffmpeg 现场生成，不提交二进制文件）：
+
+| 测试 | 对应 |
+|---|---|
+| `sets the admin password and logs in` | 1（全新数据目录：设置页 → 错误密码提示「Incorrect username or password」→ 正确密码登录，有 Administration 菜单） |
+| `uploads a video and waits for transcoding` | 2（30 秒 H.264 视频，经真实的文件选择框上传，等到「Published」） |
+| `plays and seeks` | 3（`readyState` ≥ 3 且时间在走；在进度条中间按下，等到真实的 `seeked` 事件，之后继续播放） |
+| `creates a channel and a playlist with the video` | 4 |
+| `posts a comment that survives restart` | 5（整个应用退出再启动） |
+| `a corrupt upload fails without crashing` | 随机字节显示「Video file unreadable.」；截断的 MP4 用已有部分发布；后端进程不变，没有未处理的错误 |
+| `french browser gets the en-US page` | 法语系统：页面是英文（en-US 前端），各种语言请求都返回 200（补丁 `0002`） |
+
+运行：
+
+```sh
+bun install --frozen-lockfile   # 第一次会构建原项目，见「安装与使用」
+bun test                        # 适配层和构建的单元测试（会真的启动随包的 PostgreSQL / Valkey，用临时目录）
+scripts/patches.sh check        # 补丁都已打上 / 能按顺序打上
+acdev test e2e/                 # 核心功能的端到端测试，约 5 分钟
+scripts/quality-check.sh        # 稳定性检查，约 15～20 分钟（见下）
+```
+
+**稳定性检查：** `scripts/quality-check.sh` 把上面 7 个测试连跑两遍（第一遍从空数据目录开始，第二遍用第一遍留下的数据），每遍之后：
+后端日志里找 `unhandled` / `uncaught` / `Error:`（只允许两个故意损坏的上传各产生一行，数目必须正好对上）、PeerTube 的 `error:` 只能是
+「没配 SMTP」和那两行、页面日志里不能有未捕获的错误、每次后端启动都先有启动页且没有「Failed to fetch」、不能留下 PostgreSQL / Valkey /
+ffmpeg 进程。再跑 `quality/stability.e2e.ts`（`PEERTUBE_QUALITY=1`）：
+`data is kept across a full quit; closing the last window shuts the backend down cleanly`（视频、频道、带视频的播放列表、评论在完全退出
+再打开后都在；关最后一个窗口后端正常退出，没有进程留下，再打开照常）和 `a 200 MB upload completes and plays`（约 220 MB 的 1080p 视频
+上传、发布、播放、拖动，打印时间和运行时内存；`PEERTUBE_LARGE_RUNS=N` 在全新数据目录里重复 N 次）。设了 `PEERTUBE_INSTALLED_XDG`
+（`acdev install` 装进去的 `XDG_DATA_HOME`）时还可以跑 `quality/installed.e2e.ts`，测装好的包。最近一次结果、时间和截图在
+[`docs/superpowers/notes/quality-evidence.md`](docs/superpowers/notes/quality-evidence.md)。
 
 ## 新功能
 
@@ -73,38 +185,143 @@ PostgreSQL 和 Redis 由后端作为子进程启动；首次启动时在应用�
 
 ## 总管
 
-**总管能操作：** 计划。按钮、输入框、视频列表项、对话框都给出可读的名字和角色，图标按钮补 `aria-label`。
+**总管能操作：** 部分。端到端测试按角色和名字（`Publish`、`Login`、`Add comment...`、`Create video channel` 等）走完了上面五项核心功能，
+用的是 PeerTube 自己的无障碍名字，没有为此改界面。例外：上传的文件输入框不在无障碍树里，测试点的是它的「Select the file to upload」标签。
+核心流程以外的界面没有逐个检查过。
 
-**总管能调用：** 计划（接口随 acdev 下一个发布版提供）。打算声明的功能：搜索视频、新建播放列表并加入视频、发表评论。
+**总管能调用：** 没有（acdev 的接口还没发布）。
 
 ## AI 工具
 
-- Claude Code（模型 Claude Opus 5.5）：阅读原项目代码、搭仓库框架、写补丁和 README。
+- Claude Code（模型 Claude Opus 5.5）：阅读原项目代码、做构建和服务的实验、找页面运行时的问题并写复现、写补丁、前端修正、适配层、构建脚本、
+  测试和 README。
 
 ## 安装与使用
 
-迁移完成后补全。
+**需要：** Bun 1.4.5（`package.json` 的 `packageManager`）、git、curl、gcc 和 make（编译 Valkey）、acdev 1.2.3、能上网（构建时下载
+原项目、依赖、前端发布包、ffmpeg 和 Valkey 源码，都校验 sha256 或固定在锁文件里）。不需要 Node。只支持 Linux x86_64。
 
-## 已知问题
-
-- 只出 MP4 网页视频，没有 HLS 自适应码率。
-- 不做 P2P 分发和联邦（ActivityPub 与其他实例互通）。
-
-## 仓库结构
-
-```
-upstream/            原项目（git 子模块，固定在 v8.3.2）
-patches/             对原项目的改动，一个补丁一件事（写法见 patches/README.md）
-scripts/patches.sh   把补丁打到 upstream/ 上（apply / check / reset）
-src/                 适配层
-acde.config.jsonc    应用配置
-LICENSE              原项目的许可证
-```
-
-取代码时带上子模块：
+**构建和安装：**
 
 ```sh
 git clone https://github.com/0x00-Migration/app-peertube-0x7C45.git
 cd app-peertube-0x7C45
-git submodule update --init
+bun install --frozen-lockfile   # postinstall：取原项目、打补丁、构建、裁剪；下载前端和 ffmpeg；编译 Valkey
+acdev build                     # 打包到 .acde/（约 540 MB；acdev 提示后端 403 MB 超过 100 MB，只是警告）
+acdev install                   # 安装（会先再 build 一次）
+```
+
+不需要先拉子模块：`upstream/` 为空时构建脚本自己取。本机全新克隆、不带下载缓存时 `bun install`（`scripts/test-build.sh`）用了 297 秒和
+267 秒；再次 `bun install` 0 秒（每步「up to date」）。开发时用 `acdev dev`。
+
+**第一次打开：** 先看到「PeerTube 正在启动…」页，几秒后出现设置页，设好 root 的密码后 PeerTube 启动、首页出来，再登录。之后每次打开
+先看到几秒启动页（质量检查里后端启动到 PeerTube 监听 4～8 秒）。界面语言：系统语言是简体中文（如 zh-CN）时是简体中文，其他语言显示英文（法语测过）。
+
+**数据放在哪：** 应用数据目录（运行时给的 `$ACDE_APP_DATA`，也是后端的工作目录）：
+
+```
+pg/                         PostgreSQL 数据库（账号、视频信息、频道、播放列表、评论、设置……）
+valkey/                     Valkey 的 AOF（任务队列、缓存）
+storage/                    PeerTube 的文件：web-videos/（转码后的视频）、thumbnails/、previews/、avatars/、captions/、
+                            storyboards/、logs/（PeerTube 自己的日志）、tmp/ 等 19 个目录
+config/production.yaml      每次启动重新生成的 PeerTube 配置
+config/local-production.json  管理员在后台改的设置（PeerTube 写；启动时只改回上面说的几项）
+state.json                  PeerTube 的 `secrets.peertube`（首次启动随机生成）和「管理员密码已设」标记，权限 0600
+tmp/                        临时文件（TMPDIR）
+```
+
+套接字在运行时给的 `$ACDE_APP_SOCKETS` 里，每次启动新建，不存数据。安装目录只读，运行时不写。完全退出再打开，以上数据都在
+（测试见上）；登录状态存在页面的本地存储里（PeerTube 自己的做法），重启后不用重新登录。
+
+**备份：** 先完全退出应用（确认没有窗口开着），再整个复制数据目录；恢复时在应用关着的情况下把它放回去。PostgreSQL 的文件只有在它停着时
+复制才一致。这个备份 / 恢复流程本身没有测过。
+
+## 已知问题
+
+- **没有联邦：** 实例地址是 `http://acde.local/`（应用页面的来源），别的服务器访问不到，配置里也关掉了联邦，不能和其他 PeerTube / Mastodon
+  等实例互通，也不能看远程实例的视频。只是一个本机的单实例。
+- **没有 HLS、直播和 P2P：** 页面运行时没有 MediaSource 和 WebRTC，HLS（自适应码率）和直播放不了，所以只出网页视频（MP4，用 `<video src>`
+  播放），每次启动把后台里打开的 HLS / 直播改回去；P2P（WebTorrent / WebRTC）和 tracker 关掉。
+- **视频导入关着：** 从 URL / torrent 导入、频道同步都关着（webtorrent 没打包，yt-dlp 不下载，补丁 `0010`）。在后台打开 URL 导入没测过；
+  打开 torrent 导入会失败。
+- **不发邮件：** 没有配置 SMTP（每次启动日志里有一行 `Cannot use SMTP server because of lack of configuration`），联系表单关掉；忘了 root
+  密码没有办法找回（设置页上写着）。在后台自己配 SMTP 没测过。
+- **只有两种界面语言：** 英文和简体中文（包里只带这两种前端）；其他语言显示英文（补丁 `0002`）。
+- **大视频很吃内存：** 页面运行时的 `<video>` 不发 `Range` 请求，而是一次读完整个文件并留在内存里（`preload` 也没用）。实测：约 220 MB
+  的 1080p 视频播放时运行时进程多用约 0.7～1.2 GB，峰值约 2.3 GB；1 GB 的视频估计要好几 GB。几百 MB 的视频在本机没问题，很大的视频在
+  内存小的机器上可能把内存用完。这是运行时加载媒体的方式，应用里改不了。
+- **拖动大视频偶尔卡住并持续吃内存（运行时的问题）：** 大文件测试中约 24 次拖动里出现过 1 次：222 MB 的 1080p 视频正在播放时拖动进度，
+  按下 3.3 秒后才送到，之后 15 秒内没有 `seeked`，画面停在开头附近，运行时内存从 1.64 GB 一直线性涨到 4.75 GB（约 237 MB/s，正好是 1080p
+  30 帧的解码帧堆积速度），测试结束时还在涨。之后的 17 次拖动都在 42～159 ms 内完成、内存平稳，没再复现。在应用里找不到能消除它的办法，
+  已作为运行时（acdev 1.2.3 / `acde/1.1.1`）的媒体问题记录。遇到时关掉窗口应能释放（没验证过）。
+- **外部链接交给系统浏览器没验证过：** 修正 `50-external-links.js` 在无头会话里确实调用了 `acde:open`，但无头会话拒绝打开浏览器
+  （`apps.open is not supported in this session`），所以真的打开系统浏览器这一步没看到。
+- **外站内容：** PeerTube 的服务端按上面的配置不主动联系别的服务器（检查新版本、插件索引、远程搜索、联邦、导入、yt-dlp 更新都关了）。
+  页面里指向别的站点的链接（如「Discover more platforms」、文档、视频说明里的链接）只在用户点击时交给系统浏览器。没有逐页检查过页面
+  加载时会不会请求外站资源；测过的核心流程里没有出现页面错误或卡住。
+- **还没在 Dopame OS 上运行过：** 本机没有 Dopame 桌面，`acdev vm start` 在本机没有 `/dev/vhost-vsock` 权限，所有测试（端到端、稳定性、
+  全新克隆构建后 `acdev install` 再打开）都在 acdev 1.2.3 的无头会话里跑（软件渲染）。
+- **glibc：** `valkey-server` 在构建机上编译，要求构建机的 glibc 符号版本（本机构建的要求 `GLIBC_2.38`；CI 在 ubuntu-24.04 上，glibc
+  2.39）；PostgreSQL 预编译包要求 `GLIBC_2.27`（它带的库最高 `GLIBC_2.25`）；ffmpeg / ffprobe 是静态链接的，不依赖系统 glibc（内核 ≥ 3.2）。
+  glibc 比构建机旧的系统上 Valkey 可能启动不了；Dopame OS 的 glibc 版本没核实。
+- **静态 ffmpeg 不能解析域名：** 静态链接 glibc 的构建做不了 DNS 解析。PeerTube 这里只让它处理本地文件，不影响；导入（关着）若交给 ffmpeg
+  远程地址会失败。
+- **包较大：** `.acde/` 约 540 MB（acdev 报后端 403 MB），其中 ffmpeg + ffprobe 153 MB、PeerTube 的生产依赖 275 MB、PostgreSQL 60 MB。
+  明细见 `docs/superpowers/notes/2026-12-09-package.md`。
+- **随包的 PostgreSQL 带着 OpenSSL 1.1：** 来自 `@embedded-postgres/linux-x64` 的预编译包，OpenSSL 1.1 已停止维护；这里 PostgreSQL 只开
+  Unix 套接字、不用 TLS。
+- **GPL 对应源码：** 随包的 ffmpeg 是第三方的静态构建（GPL-3.0），「许可证」里给了 FFmpeg 源码地址和构建者的说明，但本仓库没有存一份 ffmpeg
+  及其所有静态链接库的源码，也没核实构建者那边能取到完整的对应源码。
+- **没自动化测过的情况：** 转码进行中退出应用、PostgreSQL 运行中后端被 SIGKILL（服务层的 SIGKILL 恢复有单元测试，PeerTube 整体没有）。
+- **日志里的无害信息：** PeerTube 启动时警告「started … with another domain name」（没有联邦，无影响）、上面说的 SMTP 一行；
+  Valkey 的 `WARNING Memory overcommit must be enabled!`（取决于主机的 sysctl）；PostgreSQL 的启动 / 关机 `LOG` 行。
+
+## 许可证
+
+- **PeerTube**：AGPL-3.0（[LICENSE](LICENSE)）。本应用分发的是**修改过的** PeerTube；本仓库
+  （https://github.com/0x00-Migration/app-peertube-0x7C45 ）就是它的对应源码：原项目固定的提交（`scripts/upstream-commit`）+ `patches/`
+  + 前端修正 `src/client-fixes/` + 构建脚本 `scripts/` + 适配层 `src/`，前端来自同一版本的官方发布包（`scripts/client-release.sh`，校验 sha256）；
+  按「安装与使用」构建就得到同样的包。本仓库的改动同样以 AGPL-3.0 发布。
+- **随包的其他程序**的来源、版本、sha256 和许可证见 [LICENSE-BUNDLED.md](LICENSE-BUNDLED.md)，许可证全文在 `licenses/`；
+  `LICENSE`、`LICENSE-BUNDLED.md`、`licenses/` 和 embedded-postgres 的 `LICENSE.md` 都随包带上（`backend.files`）。简要：
+  - **ffmpeg / ffprobe 7.0.2**：GPL-3.0（John Van Sickle 的静态构建 `ffmpeg-7.0.2-amd64-static`，经 `eugeneware/ffmpeg-static` 的 release
+    `b6.1.1` 下载，未修改）。sha256：`ffmpeg-linux-x64.gz` `bfe8a8fc511530457b528c48d77b5737527b504a3797a9bc4866aeca69c2dffa`，
+    `ffprobe-linux-x64.gz` `25d9b6ccb05e3d9de9e04e31e2506d8dd7f9f0418981965ac6df12e8d3afd067`（`scripts/ffmpeg.sh`）。
+    源码：https://ffmpeg.org/releases/ffmpeg-7.0.2.tar.xz ，构建说明 https://johnvansickle.com/ffmpeg/ 。GPL 全文
+    `licenses/ffmpeg-GPL-3.0.txt`，构建者的说明（各库版本）`licenses/ffmpeg-build-README.txt`。
+  - **Valkey 9.0.8**：BSD-3-Clause，`licenses/valkey-COPYING`。从源码编译：
+    `https://codeload.github.com/valkey-io/valkey/tar.gz/refs/tags/9.0.8`，
+    sha256 `bd14f6fb0ee8d5c0e7e78073ef9cb24168bddebbe1b0fbf057e1b8d4f342b585`（`scripts/valkey.sh`）。
+  - **PostgreSQL 18.7**：PostgreSQL 许可证（全文在 LICENSE-BUNDLED.md）；npm 包 `@embedded-postgres/linux-x64` 是 MIT。
+  - **PeerTube 的生产依赖**（833 个 npm 包）大多是 MIT / Apache-2.0 / ISC / BSD；其他许可证的：`@img/sharp-libvips-linux-x64`
+    （LGPL-3.0-or-later）、`ua-parser-js`（AGPL-3.0-or-later）、`got-ssrf`（LGPL-3.0）等，完整列表见 LICENSE-BUNDLED.md。
+
+## 仓库结构
+
+```
+upstream/                  原项目（git 子模块，固定在 v8.3.2）
+patches/                   对原项目的改动，一个补丁一件事（写法见 patches/README.md）
+scripts/patches.sh         把补丁打到 upstream/ 上（apply / check / reset）
+scripts/postinstall.sh     bun install 的 postinstall：依次运行下面的构建脚本
+scripts/build-upstream.sh  取原项目、打补丁、装依赖、构建服务端、裁剪
+scripts/client-release.sh  下载官方发布包里的前端
+scripts/web-public.sh      前端链接到 vendor/web/，地址改成绝对地址
+scripts/head-fixes.ts      把 src/client-fixes/head/ 内联进 index.html
+scripts/valkey.sh          下载、校验、编译 Valkey
+scripts/ffmpeg.sh          下载、校验静态 ffmpeg / ffprobe
+scripts/upstream-commit    原项目固定的提交号
+scripts/test-build.sh      从提交的 HEAD 全新克隆（PATH 里没有 node），跑两遍 bun install，检查构建结果，再 acdev build
+scripts/quality-check.sh   稳定性检查：端到端测试连跑两遍并查日志，数据保留、关窗口、大文件
+src/server.ts              薄后端入口
+src/backend/               服务、配置、启动页、设置页、运行时请求、关机
+src/setup/                 设置页
+src/client-fixes/head/     前端修正（内联进 index.html）
+test/                      单元测试（bun test）
+e2e/                       核心功能的端到端测试（acdev test）
+quality/                   稳定性检查和已安装包的测试
+docs/superpowers/          计划、实验记录、页面运行时问题的复现、包大小、质量检查证据
+acde.config.jsonc          应用配置
+LICENSE                    原项目的许可证
+LICENSE-BUNDLED.md         随包的 ffmpeg、Valkey、PostgreSQL 等的来源和许可证
+licenses/                  随包程序的许可证全文
 ```

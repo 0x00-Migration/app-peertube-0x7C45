@@ -48,7 +48,12 @@
       "node_modules/@embedded-postgres/linux-x64/native",
       "vendor/valkey/bin/valkey-server",
       "vendor/ffmpeg/bin",
-      "src/client-fixes"
+      "src/client-fixes",
+      // licences of PeerTube and of the bundled programs (LICENSE-BUNDLED.md)
+      "LICENSE",
+      "LICENSE-BUNDLED.md",
+      "licenses",
+      "node_modules/@embedded-postgres/linux-x64/LICENSE.md"
     ]
   },
   // capabilities: the system features the app uses. "fs": true gives the app's private folder and the folders the user
