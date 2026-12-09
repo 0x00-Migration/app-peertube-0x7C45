@@ -43,6 +43,25 @@ export function interceptExit(proc: { exit: (code?: number) => unknown } = proce
   return { exited, restore: () => { proc.exit = original; } };
 }
 
+// While `active()` holds, a non-zero process.exit(code) calls `fatal(code)` instead of ending the process; exit(0)
+// and every exit once `active()` is false go to the exit that was there before. Used while PeerTube loads
+// (src/server.ts): its startup ends with process.exit(-1) when it fails before listening, which would leave
+// PostgreSQL and Valkey running in their own process group. restore() puts the previous exit back, unless something
+// (interceptExit) has replaced it since.
+export function guardExit(active: () => boolean, fatal: (code: number | string) => void,
+  proc: { exit: (code?: number | string) => unknown } = process): { restore(): void } {
+  const previous = proc.exit;
+  const guarded = (code?: number | string) => {
+    if (active() && code !== undefined && Number(code) !== 0) {
+      fatal(code);
+      return undefined;
+    }
+    return previous.call(proc, code);
+  };
+  proc.exit = guarded as typeof proc.exit;
+  return { restore: () => { if (proc.exit === guarded) proc.exit = previous; } };
+}
+
 export interface ShutdownOptions {
   // Stops what currently serves (the setup page, or PeerTube and the bundled services).
   stop: () => Promise<void>;

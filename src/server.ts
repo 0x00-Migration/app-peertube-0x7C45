@@ -15,7 +15,7 @@ import { pgQuery, startServices, type Services } from './backend/services';
 import { fixRuntimeRequests } from './backend/runtime-requests';
 import { serveSetup } from './backend/setup-page';
 import { startingServer, startupDeadline, type StartingServer } from './backend/starting';
-import { closeServer, interceptExit, makeShutdown } from './backend/shutdown';
+import { closeServer, guardExit, interceptExit, makeShutdown } from './backend/shutdown';
 import { loadState, saveState, type State } from './backend/state';
 
 // The whole shutdown at most SHUTDOWN_LIMIT_MS (the runtime sends SIGKILL 3 s after SIGTERM). PeerTube's own graceful
@@ -154,6 +154,9 @@ async function usersExist(s: Services): Promise<boolean> {
   return rows.length > 0;
 }
 
+// Puts process.exit back once PeerTube listens (set by startPeerTube).
+let peertubeListening: () => void = () => {};
+
 // Runs upstream's server in this process.
 async function startPeerTube(dir: string, state: State, password?: string) {
   if (password) process.env.PT_INITIAL_ROOT_PASSWORD = password;
@@ -179,6 +182,7 @@ async function startPeerTube(dir: string, state: State, password?: string) {
         saveState(dir, state);
       }
       startedInTime();
+      peertubeListening();
       console.log('[peertube] PeerTube is listening');
     });
     this.once('error', error => onUncaughtException(error));
@@ -208,6 +212,15 @@ async function startPeerTube(dir: string, state: State, password?: string) {
     clearTimeout(timer);
     if (!done) console.log(`[peertube] shutdown: PeerTube still busy after ${PEERTUBE_STOP_MS} ms`);
   };
+
+  // Until PeerTube listens, its process.exit(-1) (startup failed: database, migrations, Redis …) goes through
+  // fatalExit(), which stops PostgreSQL and Valkey before exiting 1. After the shutdown began, the shutdown's own
+  // interceptExit() takes every exit.
+  const exitGuard = guardExit(() => !shutdown.started && !serving?.listening, code => {
+    console.error(`[peertube] PeerTube exited with code ${code} before listening: stopping the services, exiting`);
+    void fatalExit();
+  });
+  peertubeListening = () => exitGuard.restore();
 
   try {
     // PeerTube registers SIGINT/SIGTERM handlers (its graceful shutdown, which exits the process) and, in its logger,

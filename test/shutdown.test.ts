@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { createServer, request } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { closeServer, interceptExit, makeShutdown } from '../src/backend/shutdown';
+import { closeServer, guardExit, interceptExit, makeShutdown } from '../src/backend/shutdown';
 
 describe('closeServer', () => {
   test('waits for a request in flight, then resolves drained', async () => {
@@ -86,5 +86,38 @@ describe('makeShutdown', () => {
     expect(codes).toEqual([0, 0]);
     expect(lines[1]).toContain('still busy after 50 ms');
     expect(lines[3]).toContain('boom');
+  });
+});
+
+describe('guardExit', () => {
+  test('a non-zero exit while active goes to fatal; exit(0) and later exits pass through', () => {
+    const calls: Array<number | string | undefined> = [];
+    const fatal: Array<number | string> = [];
+    let active = true;
+    const proc = { exit: (code?: number | string) => { calls.push(code); } };
+    const guard = guardExit(() => active, code => fatal.push(code), proc);
+    proc.exit(-1);
+    proc.exit('2');
+    expect(fatal).toEqual([-1, '2']);
+    expect(calls).toEqual([]);
+    proc.exit(0);
+    proc.exit();
+    expect(calls).toEqual([0, undefined]);
+    active = false;
+    proc.exit(1);
+    expect(calls).toEqual([0, undefined, 1]);
+    guard.restore();
+    proc.exit(5);
+    expect(calls).toEqual([0, undefined, 1, 5]);
+    expect(fatal).toEqual([-1, '2']);
+  });
+
+  test('restore() leaves an exit installed later (interceptExit of the shutdown) in place', async () => {
+    const proc = { exit: (_code?: number | string): unknown => undefined };
+    const guard = guardExit(() => true, () => {}, proc);
+    const hook = interceptExit(proc as { exit: (code?: number) => unknown });
+    guard.restore();
+    proc.exit(0);
+    expect(await hook.exited).toBe(0);
   });
 });
