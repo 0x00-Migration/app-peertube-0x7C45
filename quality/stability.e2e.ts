@@ -7,9 +7,9 @@ import { expect, test } from 'acdev/test';
 import { mkdirSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-  APP, backendLines, backendPids, ensureAdmin, expectPlaying, FFMPEG, goto, isLoggedIn, keepEvidence, launchApp, menuLink,
-  pageErrors, pastStartingPage, playerState, processesOf, RUN, makeVideo, seekToMiddle, unhandled, uploadVideo, videoRow,
-  waitForState,
+  APP, backendLines, backendPids, ensureAdmin, expectNoErrorToast, expectPlaying, FFMPEG, goto, isLoggedIn, keepEvidence,
+  launchApp, menuLink, pageErrors, pastStartingPage, playerState, processesOf, RUN, makeVideo, seekToMiddle, unhandled,
+  uploadVideo, videoRow, waitForState,
   type AppSession,
 } from '../e2e/helpers';
 
@@ -96,6 +96,7 @@ test.if(ENABLED)('data is kept across a full quit; closing the last window shuts
     await expect(app.getByText(comment, { exact: true })).toBeVisible({ timeout: 15_000 });
     note(`created video "${title}", channel "${channel}", playlist "${playlist}" with the video, comment "${comment}"`);
     expect(unhandled(session)).toEqual([]);
+    await expectNoErrorToast(app);
   });
   // withApp closed the session: acdev runtime quit, so every window and the backend are gone (as `acdev stop`).
   // The runtime has quit; the backend finishes its own bounded shutdown (≤ 2.7 s, src/server.ts) and stops PostgreSQL
@@ -122,6 +123,7 @@ test.if(ENABLED)('data is kept across a full quit; closing the last window shuts
     await expectPlaying(app, 30_000, session);
     note('after a full quit and reopen: logged in; the video (plays), the channel, the playlist with the video and the comment are there');
     await shot(session, 'data-after-reopen');
+    await expectNoErrorToast(app);
 
     const dataDir = session.dataDir;
     expect(processesOf(dataDir).length).toBeGreaterThanOrEqual(2); // PostgreSQL and Valkey run
@@ -143,6 +145,7 @@ test.if(ENABLED)('data is kept across a full quit; closing the last window shuts
     note(`reopened after closing the last window: logged in, the video listed (backend starts: ${backendPids(session).length})`);
     expect(unhandled(session)).toEqual([]);
     expect(pageErrors(session)).toEqual([]);
+    await expectNoErrorToast(again);
   });
 }, TIMEOUT);
 
@@ -243,6 +246,7 @@ async function largeRun(home: string, file: string, size: number, title: string)
         ` the seek began; runtime ${rssMb(runtime)} MB`);
       await shot(session, 'large-video-playing');
       expect(unhandled(session)).toEqual([]);
+      await expectNoErrorToast(app);
     } catch (error) {
       note(`runtime and window, last samples: ${watchdog.tail()}`);
       throw error;

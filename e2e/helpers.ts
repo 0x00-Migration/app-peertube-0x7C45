@@ -176,6 +176,14 @@ export function unhandled(session: AppSession): string[] {
   return backendLines(session).filter(line => /unhandled rejection|uncaught exception/i.test(line));
 }
 
+// PeerTube shows a failed request or a refused action as a PrimeNG error toast (top right, gone after a few seconds):
+// none may be on the page. Its text is in the failure message.
+export async function expectNoErrorToast(app: AppWindow): Promise<void> {
+  const toasts = await app.evaluate<string[]>(
+    "[...document.querySelectorAll('.p-toast-message-error')].map(t => t.textContent.replace(/\\s+/g, ' ').trim())");
+  expect(toasts).toEqual([]);
+}
+
 // Uncaught errors and unhandled rejections of the pages.
 export function pageErrors(session: AppSession): string[] {
   return session.backendLog().split('\n').filter(line => /page error|[Uu]nhandled rejection/.test(line))

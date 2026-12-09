@@ -9,9 +9,9 @@ import { afterAll, expect, test } from 'acdev/test';
 import { rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-  alive, backendPids, dismissWelcome, ensureAdmin, expectPlaying, fileButton, fileHome, goto, isLoggedIn, logIn, logOut,
-  makeVideo, menuLink, PASSWORD, peertubeShown, playerState, RUN, seekToMiddle, setAdminPasswordIfAsked, unhandled,
-  uploadVideo, waitForState, withApp, type AppSession,
+  alive, backendPids, dismissWelcome, ensureAdmin, expectNoErrorToast, expectPlaying, fileButton, fileHome, goto,
+  isLoggedIn, logIn, logOut, makeVideo, menuLink, PASSWORD, peertubeShown, playerState, RUN, seekToMiddle,
+  setAdminPasswordIfAsked, unhandled, uploadVideo, waitForState, withApp, type AppSession,
 } from './helpers';
 
 const TIMEOUT = 300_000;
@@ -44,6 +44,8 @@ test('sets the admin password and logs in', async () => {
     const asked = await setAdminPasswordIfAsked(app);
     console.log(`setup page shown: ${asked}`);
     await expect(peertubeShown(app)).toBeVisible();
+    // The page fixes of src/client-fixes/head are inlined (00-dopame.js marks <html>).
+    expect(await app.evaluate<string | undefined>('document.documentElement.dataset.dopame')).toBe('1');
     // Logged in from an earlier run of this folder: log out first, so the login below is a real one.
     if (await isLoggedIn(app)) await logOut(app);
 
@@ -66,6 +68,7 @@ test('sets the admin password and logs in', async () => {
     expect(account.url).not.toContain(':80');
     expect(await app.evaluate<boolean>("document.body.innerText.includes('root@acde.local:80')")).toBe(false);
     expect(unhandled(session)).toEqual([]);
+    await expectNoErrorToast(app);
   });
 }, TIMEOUT);
 
@@ -81,6 +84,7 @@ test('uploads a video and waits for transcoding', async () => {
     const state = await waitForState(app, title);
     console.log(`"${title}" uploaded and ${state} after ${Date.now() - t0} ms`);
     expect(unhandled(session)).toEqual([]);
+    await expectNoErrorToast(app);
   });
 }, TIMEOUT);
 
@@ -104,7 +108,19 @@ test('plays and seeks', async () => {
     console.log(`played to ${playing.currentTime.toFixed(2)} s, seeked to ${seeked.toFixed(2)} s (${seek.ms[0]} ms after the press), then ${after.currentTime.toFixed(2)} s`);
     expect(after.readyState).toBeGreaterThanOrEqual(3);
     expect(after.paused).toBe(false);
+
+    // The embed player's page (what Share → Embed puts in an <iframe>, standalone/videos/embed.html) carries the head
+    // fixes too, and plays: without them its video.js player stays black. Opened as the window's page: the runtime
+    // does not load an <iframe> from the app's backend (README 「已知问题」).
+    await goto(app, `/videos/embed/${watch.split('/').pop()}`);
+    expect(await app.evaluate<string | undefined>('document.documentElement.dataset.dopame')).toBe('1');
+    await app.locator('.vjs-big-play-button').first().click();
+    await expect.poll(async () => (await playerState(app))?.currentTime ?? 0, { timeout: 30_000 }).toBeGreaterThan(1);
+    const embed = await playerState(app);
+    console.log(`embed page: playing at ${embed.currentTime.toFixed(2)} s`);
+    expect(embed.error).toBeNull();
     expect(unhandled(session)).toEqual([]);
+    await expectNoErrorToast(app);
   });
 }, TIMEOUT);
 
@@ -145,6 +161,7 @@ test('creates a channel and a playlist with the video', async () => {
     await app.getByRole('link', { name: playlist, exact: true }).first().click();
     await expect(app.getByRole('link', { name: title, exact: true }).first()).toBeVisible({ timeout: 15_000 });
     expect(unhandled(session)).toEqual([]);
+    await expectNoErrorToast(app);
   });
 }, TIMEOUT);
 
@@ -164,6 +181,7 @@ test('posts a comment that survives restart', async () => {
     await expect(app.getByText(comment, { exact: true })).toBeVisible({ timeout: 15_000 });
     made.comment = comment;
     expect(unhandled(session)).toEqual([]);
+    await expectNoErrorToast(app);
   });
 
   // Restart: the app quit (every window, the backend, PostgreSQL, Valkey), then started again on the same data.
@@ -173,6 +191,7 @@ test('posts a comment that survives restart', async () => {
     await goto(app, watch);
     await expect(app.getByText(comment, { exact: true })).toBeVisible({ timeout: 30_000 });
     expect(unhandled(session)).toEqual([]);
+    await expectNoErrorToast(app);
   });
 }, TIMEOUT);
 
@@ -224,6 +243,8 @@ test('a corrupt upload fails without crashing', async () => {
     expect(backendPids(session)).toEqual([pid]);
     expect(await app.evaluate<number>("fetch('/api/v1/config').then(r => r.status)")).toBe(200);
     expect(unhandled(session)).toEqual([]);
+    // After leaving the failed upload's page (its "Video file unreadable." is inline, not a toast).
+    await expectNoErrorToast(app);
   });
 }, TIMEOUT);
 
@@ -249,5 +270,6 @@ test('french browser gets the en-US page', async () => {
     ].map(p => p.then(async r => r.status + ' ' + ((await r.text()).includes('/client/en-US/') ? 'en-US' : 'other'))))`);
     expect(answers).toEqual(['200 en-US', '200 en-US', '200 en-US']);
     expect(unhandled(session)).toEqual([]);
+    await expectNoErrorToast(app);
   }, { LANG: 'fr_FR.UTF-8', LANGUAGE: 'fr_FR:fr', LC_ALL: 'fr_FR.UTF-8' });
 }, TIMEOUT);
