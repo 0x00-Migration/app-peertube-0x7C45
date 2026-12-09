@@ -14,6 +14,7 @@ import {
 import { pgQuery, startServices, type Services } from './backend/services';
 import { fixRuntimeRequests } from './backend/runtime-requests';
 import { serveSetup } from './backend/setup-page';
+import { startingServer, type StartingServer } from './backend/starting';
 import { closeServer, interceptExit, makeShutdown } from './backend/shutdown';
 import { loadState, saveState, type State } from './backend/state';
 
@@ -29,6 +30,8 @@ const PG_USER = 'peertube';
 const PG_DATABASE = 'peertube_prod';
 
 let services: Services | undefined;
+// The placeholder that answers from the first moment until the setup page or PeerTube listens (starting.ts).
+let starting: StartingServer | undefined;
 // What serves now: the setup page, then PeerTube. Replaced as the backend moves from one to the other.
 let stopCurrent: () => Promise<void> = async () => {};
 
@@ -42,6 +45,7 @@ let exitHook: ReturnType<typeof interceptExit> | undefined;
 const shutdown = makeShutdown({
   stop: async () => {
     exitHook = interceptExit();
+    await starting?.close();
     await stopCurrent();
     await services?.stop();
   },
@@ -164,7 +168,12 @@ async function startPeerTube(dir: string, state: State, password?: string) {
       console.log('[peertube] PeerTube is listening');
     });
     this.once('error', error => onUncaughtException(error));
-    return listen.apply(this, args);
+    // The starting page leaves the socket to PeerTube first (PeerTube waits for the 'listening' event).
+    const placeholder = starting;
+    starting = undefined;
+    if (!placeholder) return listen.apply(this, args);
+    void placeholder.close().then(() => listen.apply(this, args));
+    return this;
   };
 
   let peertubeSignal: Listener | undefined;
@@ -205,6 +214,8 @@ async function main() {
   const dir = dataDir();
   mkdirSync(join(dir, 'tmp'), { recursive: true });
   const state = loadState(dir);
+  // Listen at once: the runtime gives a backend about 10 s, PeerTube needs PostgreSQL, Valkey and its own boot first.
+  starting = startingServer(server => server.listen(PORT, () => console.log('[peertube] starting page listening')));
   try {
     services = await startServices({
       dataDir: dir, socketDir: socketDir(), pgBin: pgBinDir(), valkeyBin: valkeyBin(),
@@ -240,6 +251,9 @@ async function main() {
     saveState(dir, state);
   }
   if (hasUsers) return startPeerTube(dir, state);
+  await starting?.close();
+  starting = undefined;
+  if (shutdown.started) return;
   const setup = serveSetup(PORT, password => {
     if (shutdown.started) return; // the window closed meanwhile: do not start PeerTube under the shutdown
     return startPeerTube(dir, state, password);
