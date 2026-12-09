@@ -79,8 +79,10 @@ export function serveSetup(port: number, onPassword: (password: string) => void 
       }, 50));
       return json(res, 200, { ok: true });
     }
-    // While PeerTube starts, the page's polls of the API get a clear "not yet" (the socket is briefly free).
-    if (path.startsWith('/api/')) return json(res, 503, { error: 'setup' });
+    // The page polls /api/v1/config after submitting. While this server hands over to PeerTube: 503, "not yet". From a
+    // setup page that has accepted nothing (the backend restarted because PeerTube's first boot failed): 409 with
+    // setup: true, and the page shows the form again.
+    if (path.startsWith('/api/')) return accepted ? json(res, 503, { error: 'starting' }) : json(res, 409, { setup: true });
     if (req.method === 'GET' || req.method === 'HEAD') return send(res, 200, 'text/html; charset=utf-8', renderSetup());
     send(res, 405, 'text/plain', 'method not allowed');
   });

@@ -44,6 +44,10 @@ describe('production.yaml', () => {
     expect(cfg.listen.port).toBe(3000);
   });
 
+  test('no proxy is trusted (X-Forwarded-For from the page is ignored)', () => {
+    expect(cfg.trust_proxy).toEqual([]);
+  });
+
   test('database and redis on the unix sockets', () => {
     expect(cfg.database.hostname).toBe('/run/user/1000/acde/1/peertube');
     expect(cfg.database.port).toBe(5432);

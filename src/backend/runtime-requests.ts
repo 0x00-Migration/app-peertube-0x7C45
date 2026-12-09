@@ -6,7 +6,7 @@ const LOCAL_HOST = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
 export function fixRuntimeRequests(server: Server): void {
   // Requests reach PeerTube over a unix socket, without a peer address: express's req.ip would be undefined and
   // PeerTube's rate limiters (express-rate-limit) throw ERR_ERL_UNDEFINED_IP_ADDRESS on every request. The runtime
-  // on this machine is the only peer: call it loopback (trust_proxy: loopback).
+  // on this machine is the only peer: call it loopback.
   server.prependListener('connection', (socket: { remoteAddress?: string }) => {
     if (!socket.remoteAddress) {
       Object.defineProperty(socket, 'remoteAddress', { value: '127.0.0.1', configurable: true });

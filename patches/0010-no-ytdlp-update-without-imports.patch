@@ -1,0 +1,40 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Dopame <dopame@localhost>
+Date: Wed, 9 Dec 2026 19:00:00 +0800
+Subject: [PATCH] Do not update yt-dlp while HTTP imports are disabled
+
+YoutubeDlUpdateScheduler is enabled unconditionally at startup and, a few
+seconds later and then every day, asks api.github.com for the latest yt-dlp
+release and downloads it into storage/bin, even when import.videos.http is
+off and yt-dlp can never run. The Dopame app keeps imports off and makes no
+outgoing requests of its own: skip the update while HTTP imports are
+disabled. The setting is read on every run, so turning imports on in the
+admin UI brings the updates back (and an import downloads yt-dlp on first
+use anyway).
+---
+ server/core/lib/schedulers/youtube-dl-update-scheduler.ts | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/server/core/lib/schedulers/youtube-dl-update-scheduler.ts b/server/core/lib/schedulers/youtube-dl-update-scheduler.ts
+index ead14e4..eabb102 100644
+--- a/server/core/lib/schedulers/youtube-dl-update-scheduler.ts
++++ b/server/core/lib/schedulers/youtube-dl-update-scheduler.ts
+@@ -1,4 +1,5 @@
+ import { createLogger } from '@server/helpers/logger.js'
++import { CONFIG } from '@server/initializers/config.js'
+ import { YoutubeDLCLI } from '@server/helpers/youtube-dl/index.js'
+ import { SCHEDULER_INTERVALS_MS } from '../../initializers/constants.js'
+ import { AbstractScheduler } from './abstract-scheduler.js'
+@@ -15,6 +16,9 @@ export class YoutubeDlUpdateScheduler extends AbstractScheduler {
+   }
+ 
+   protected internalExecute () {
++    // Without HTTP imports, yt-dlp is never run: do not fetch its releases (api.github.com) nor download it
++    if (!CONFIG.IMPORT.VIDEOS.HTTP.ENABLED) return Promise.resolve()
++
+     logger.info('Running youtube-dl updated scheduler')
+ 
+     return YoutubeDLCLI.updateYoutubeDLBinary()
+-- 
+2.53.0
+

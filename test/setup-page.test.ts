@@ -47,7 +47,10 @@ describe('setup page', () => {
     await Bun.sleep(100);
     const url = `http://127.0.0.1:${port}`;
     expect((await fetch(url)).headers.get('content-type')).toContain('text/html');
-    expect((await fetch(`${url}/api/v1/config`)).status).toBe(503);
+    // A setup page that has accepted nothing tells the polling page so (after a failed first boot)
+    const poll = await fetch(`${url}/api/v1/config`);
+    expect(poll.status).toBe(409);
+    expect(await poll.json()).toEqual({ setup: true });
     const bad = await (await fetch(`${url}/__setup/password`, { method: 'POST', body: '{"password":"short"}' })).json();
     expect(bad.ok).toBe(false);
     expect(bad.zh).toContain('8');

@@ -54,7 +54,8 @@ export function productionConfig(o: ConfigOptions): Record<string, unknown> {
     // The page's origin in the Dopame runtime: every URL PeerTube builds (videos, thumbnails, API) is http://acde.local/…
     webserver: { https: false, hostname: 'acde.local', port: 80 },
     secrets: { peertube: o.secret },
-    trust_proxy: ['loopback'],
+    // No proxy in front: PeerTube's peer is the runtime. Trusting loopback would let page JS set X-Forwarded-For.
+    trust_proxy: [],
     database: {
       // node-postgres takes a directory as host: the socket <dir>/.s.PGSQL.<port>
       hostname: o.pgSocketDir, port: 5432, ssl: false, suffix: '_prod', username: 'peertube', password: '',

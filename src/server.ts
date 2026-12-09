@@ -4,7 +4,6 @@
 // the same socket, and creates `root` with that password (PT_INITIAL_ROOT_PASSWORD, read once by its installer).
 import { mkdirSync } from 'node:fs';
 import { Server as HttpServer } from 'node:http';
-import { createRequire } from 'node:module';
 import { delimiter, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { configDir, enforceLocalConfig, writeProductionYaml } from './backend/config';
@@ -12,30 +11,42 @@ import { shouldExitOnError } from './backend/fatal';
 import {
   clientFixesDir, dataDir, ffmpegBin, ffprobeBin, pgBinDir, socketDir, upstreamRoot, valkeyBin,
 } from './backend/paths';
-import { startServices, type Services } from './backend/services';
+import { pgQuery, startServices, type Services } from './backend/services';
 import { fixRuntimeRequests } from './backend/runtime-requests';
 import { serveSetup } from './backend/setup-page';
 import { closeServer, interceptExit, makeShutdown } from './backend/shutdown';
 import { loadState, saveState, type State } from './backend/state';
 
 // The whole shutdown at most SHUTDOWN_LIMIT_MS (the runtime sends SIGKILL 3 s after SIGTERM). PeerTube's own graceful
-// shutdown gets PEERTUBE_STOP_MS of it (it cuts open HTTP connections after 2 s by itself), PostgreSQL and Valkey
-// the rest (a fast PostgreSQL shutdown takes ~50 ms).
+// shutdown gets PEERTUBE_STOP_MS of it (usually ~50 ms; it waits up to 2 s for busy HTTP connections by itself),
+// PostgreSQL and Valkey at most SERVICES_STOP_MS + 0.4 s (services.ts; a fast PostgreSQL shutdown takes ~50 ms).
 const SHUTDOWN_LIMIT_MS = 2700;
-const PEERTUBE_STOP_MS = 1900;
+const PEERTUBE_STOP_MS = 1200;
+const SERVICES_STOP_MS = 1000;
 const SETUP_DRAIN_MS = 500;
 const PORT = Number(process.env.PORT) || 3000;
+const PG_USER = 'peertube';
+const PG_DATABASE = 'peertube_prod';
 
 let services: Services | undefined;
 // What serves now: the setup page, then PeerTube. Replaced as the backend moves from one to the other.
 let stopCurrent: () => Promise<void> = async () => {};
 
+// process.exit as it was before PeerTube loaded. Once the shutdown has begun, process.exit is replaced for good
+// (interceptExit): PeerTube's own exits (its graceful shutdown's exit(0), or exit(-1) when its startup fails because
+// the services went away under it) then end nothing, and only our shutdown exits, with 0.
+const exitNow = process.exit.bind(process) as (code?: number) => never;
+
+let exitHook: ReturnType<typeof interceptExit> | undefined;
+
 const shutdown = makeShutdown({
   stop: async () => {
+    exitHook = interceptExit();
     await stopCurrent();
     await services?.stop();
   },
   limitMs: SHUTDOWN_LIMIT_MS,
+  exit: code => exitNow(code),
 });
 
 // The HTTP server that serves now (setup page or PeerTube's). Once it listens, errors are logged and never exit: a
@@ -44,14 +55,37 @@ const shutdown = makeShutdown({
 let serving: { listening: boolean } | undefined;
 
 function onUncaughtException(error: unknown) {
+  // During the shutdown, PeerTube may still be starting (migrations, installer) when the services stop under it: what
+  // fails then is expected and must not turn the clean exit 0 into a crash.
+  if (shutdown.started) {
+    console.log(`[peertube] shutdown: ignored ${error instanceof Error ? error.message : String(error)}`);
+    return;
+  }
   console.error('[peertube] uncaught exception:', error);
   if (shouldExitOnError(serving)) {
     console.error('[peertube] not listening yet: exiting so the runtime restarts the backend');
-    process.exit(1);
+    void fatalExit();
   }
 }
 
-process.on('unhandledRejection', reason => console.error('[peertube] unhandled rejection:', reason));
+// Exit 1 after a fatal error. The services run in their own process group (services.ts), so the runtime's restart
+// would not end them: they are stopped first (bounded), not left for the next start to clean up.
+let exiting = false;
+async function fatalExit(): Promise<never> {
+  if (!exiting) {
+    exiting = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([services?.stop(), new Promise(r => { timer = setTimeout(r, SERVICES_STOP_MS + 500); })]);
+    clearTimeout(timer);
+    exitNow(1);
+  }
+  return new Promise<never>(() => {});
+}
+
+process.on('unhandledRejection', reason => {
+  if (shutdown.started) console.log(`[peertube] shutdown: ignored ${reason instanceof Error ? reason.message : String(reason)}`);
+  else console.error('[peertube] unhandled rejection:', reason);
+});
 process.on('uncaughtException', onUncaughtException);
 process.on('SIGTERM', () => void shutdown('SIGTERM'));
 process.on('SIGINT', () => void shutdown('SIGINT'));
@@ -97,18 +131,10 @@ function peertubeEnv(dir: string): Record<string, string> {
 
 // Does PeerTube's database already have users (an earlier start created root)?
 async function usersExist(s: Services): Promise<boolean> {
-  const pg = createRequire(join(upstreamRoot(), 'package.json'))('pg') as {
-    Client: new (c: object) => { connect(): Promise<void>; query(q: string): Promise<{ rows: unknown[] }>; end(): Promise<void> };
-  };
-  const client = new pg.Client({ host: s.pgSocketDir, port: s.pgPort, user: 'peertube', database: 'peertube_prod' });
-  await client.connect();
-  try {
-    const { rows } = await client.query(`SELECT to_regclass('public."user"') IS NOT NULL AS t`);
-    if (!(rows[0] as { t: boolean }).t) return false;
-    return (await client.query('SELECT 1 FROM "user" LIMIT 1')).rows.length > 0;
-  } finally {
-    await client.end().catch(() => {});
-  }
+  const [[table]] = await pgQuery(s.pgSocketDir, PG_USER, PG_DATABASE, [`SELECT to_regclass('public."user"') IS NOT NULL`]);
+  if (table?.[0] !== 't') return false;
+  const [rows] = await pgQuery(s.pgSocketDir, PG_USER, PG_DATABASE, ['SELECT 1 FROM "user" LIMIT 1']);
+  return rows.length > 0;
 }
 
 // Runs upstream's server in this process.
@@ -147,15 +173,17 @@ async function startPeerTube(dir: string, state: State, password?: string) {
       if (serving) await closeServer(serving as unknown as HttpServer, SETUP_DRAIN_MS);
       return;
     }
-    // PeerTube's graceful shutdown ends with process.exit(0): wait for that call instead of letting it end us.
-    const hook = interceptExit();
-    try {
-      peertubeSignal('SIGTERM');
-      const done = await Promise.race([hook.exited.then(() => true), new Promise(r => setTimeout(r, PEERTUBE_STOP_MS, false))]);
-      if (!done) console.log(`[peertube] shutdown: PeerTube still busy after ${PEERTUBE_STOP_MS} ms`);
-    } finally {
-      hook.restore();
-    }
+    // PeerTube's graceful shutdown ends with process.exit(0): wait for that call (intercepted since the shutdown
+    // began) instead of letting it end us.
+    const hook = exitHook ?? interceptExit();
+    peertubeSignal('SIGTERM');
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const done = await Promise.race([
+      hook.exited.then(() => true),
+      new Promise<boolean>(r => { timer = setTimeout(r, PEERTUBE_STOP_MS, false); }),
+    ]);
+    clearTimeout(timer);
+    if (!done) console.log(`[peertube] shutdown: PeerTube still busy after ${PEERTUBE_STOP_MS} ms`);
   };
 
   try {
@@ -167,8 +195,9 @@ async function startPeerTube(dir: string, state: State, password?: string) {
     peertubeSignal = taken.get('SIGTERM')?.[0];
     if (!peertubeSignal) console.error('[peertube] PeerTube registered no SIGTERM handler; shutdown will not drain it');
   } catch (error) {
+    if (shutdown.started) return;
     console.error('[peertube] failed to load the PeerTube server:', error);
-    process.exit(1);
+    void fatalExit();
   }
 }
 
@@ -179,8 +208,8 @@ async function main() {
   try {
     services = await startServices({
       dataDir: dir, socketDir: socketDir(), pgBin: pgBinDir(), valkeyBin: valkeyBin(),
-      pgUser: 'peertube', pgDatabase: 'peertube_prod', pgExtensions: ['pg_trgm', 'unaccent'],
-      requireFrom: join(upstreamRoot(), 'package.json'),
+      pgUser: PG_USER, pgDatabase: PG_DATABASE, pgExtensions: ['pg_trgm', 'unaccent'], stopTimeoutMs: SERVICES_STOP_MS,
+      log: line => console.log(line),
     });
   } catch (error) {
     console.error('[peertube] cannot start PostgreSQL / Valkey:', error);
@@ -194,14 +223,27 @@ async function main() {
   if (reset.length) console.log(`[peertube] reset in local-production.json (HLS cannot play here): ${reset.join(', ')}`);
   Object.assign(process.env, peertubeEnv(dir));
 
-  if (state.adminPasswordSet) return startPeerTube(dir, state);
-  if (await usersExist(services)) {
-    // root was created by an earlier start that ended before it could record so
-    state.adminPasswordSet = true;
+  // A service that dies under us (or, for a backend reusing another backend's services, that backend stopping) leaves
+  // PeerTube without its database: stop what is left and exit 1, so the runtime starts the backend again.
+  const running = services;
+  void running.lost.then(async reason => {
+    if (shutdown.started) return;
+    console.error(`[peertube] services lost (${reason}); exiting so the runtime restarts the backend`);
+    await fatalExit();
+  });
+
+  // The database decides, not state.json: root exists once PeerTube's installer ran (even if that start ended before
+  // it could be recorded), and a flag without users (a data dir whose database was reset) means setup again.
+  const hasUsers = await usersExist(services);
+  if (hasUsers !== state.adminPasswordSet) {
+    state.adminPasswordSet = hasUsers;
     saveState(dir, state);
-    return startPeerTube(dir, state);
   }
-  const setup = serveSetup(PORT, password => startPeerTube(dir, state, password));
+  if (hasUsers) return startPeerTube(dir, state);
+  const setup = serveSetup(PORT, password => {
+    if (shutdown.started) return; // the window closed meanwhile: do not start PeerTube under the shutdown
+    return startPeerTube(dir, state, password);
+  });
   serving = setup;
   setup.once('error', error => onUncaughtException(error));
   stopCurrent = async () => { await closeServer(setup, SETUP_DRAIN_MS); };
