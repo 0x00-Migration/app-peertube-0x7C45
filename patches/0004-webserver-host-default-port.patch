@@ -1,0 +1,37 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Dopame <dopame@localhost>
+Date: Wed, 9 Dec 2026 19:00:00 +0800
+Subject: [PATCH] Drop the default port of the instance's own scheme from its
+ host
+
+WEBSERVER.HOST (the host of local accounts and channels, shown in handles
+such as root@host) drops the default port of REMOTE_SCHEME.HTTP, which is
+https in production. The Dopame app runs on http://acde.local:80 (no TLS
+inside the page runtime), so :443 was stripped instead of :80 and every
+handle read root@acde.local:80. Drop the default port of the configured
+webserver scheme instead, as WEBSERVER.URL already does (sanitizeUrl).
+With https on port 443 the result is unchanged.
+
+Check: with webserver { https: false, hostname: acde.local, port: 80 },
+GET /api/v1/accounts/root answers "host": "acde.local" (it was
+"acde.local:80") and the user menu shows @root@acde.local.
+---
+ server/core/initializers/constants.ts | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/server/core/initializers/constants.ts b/server/core/initializers/constants.ts
+index 9bf12c8..69a6142 100644
+--- a/server/core/initializers/constants.ts
++++ b/server/core/initializers/constants.ts
+@@ -1643,7 +1643,7 @@ function buildVideoMimetypeExt () {
+ 
+ function updateWebserverUrls () {
+   WEBSERVER.URL = sanitizeUrl(CONFIG.WEBSERVER.SCHEME + '://' + CONFIG.WEBSERVER.HOSTNAME + ':' + CONFIG.WEBSERVER.PORT)
+-  WEBSERVER.HOST = sanitizeHost(CONFIG.WEBSERVER.HOSTNAME + ':' + CONFIG.WEBSERVER.PORT, REMOTE_SCHEME.HTTP)
++  WEBSERVER.HOST = sanitizeHost(CONFIG.WEBSERVER.HOSTNAME + ':' + CONFIG.WEBSERVER.PORT, CONFIG.WEBSERVER.SCHEME)
+   WEBSERVER.WS = CONFIG.WEBSERVER.WS
+ 
+   WEBSERVER.SCHEME = CONFIG.WEBSERVER.SCHEME
+-- 
+2.53.0
+
