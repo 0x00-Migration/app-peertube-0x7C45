@@ -10,10 +10,11 @@ showed up in the PeerTube flows below.
 
 The client is the prebuilt release, not patched. Its fixes are in `src/client-fixes/head/` (`*.js`, `*.css`) and
 `scripts/head-fixes.ts` (run by `postinstall.sh` after `web-public.sh`) inlines them, in file-name order, between
-`<!-- dopame head fixes … -->` markers right after `<meta charset>` of `upstream/client/dist/<locale>/index.html`, the
-page PeerTube serves. So they run before every script of the client, and they cannot be lost from the admin UI.
+`<!-- dopame head fixes … -->` markers right after `<meta charset>` of `upstream/client/dist/<locale>/index.html` and
+`upstream/client/dist/standalone/videos/embed.html`, the pages PeerTube serves. So they run before every script of the client, and they cannot be lost from the admin UI.
 
-`instance.customizations.javascript` (Task 2's `src/client-fixes/*.js` in `production.yaml`) was not used for them:
+`instance.customizations.javascript` (Task 2's `src/client-fixes/*.js` in `production.yaml`; that plumbing was removed in
+the final fix wave, so the admin's Customizations form is the admin's alone again) was not used for them:
 
 - the client `eval()`s it only after Angular has booted and loaded `/api/v1/config`: too late for the zone.js fix (1);
 - saving the admin "Customizations" form writes `instance.customizations` to `local-production.json`, which overrides
@@ -112,13 +113,28 @@ those URLs absolute (`/client/<locale>/media/…`) along with the script and sty
 Links to other sites are `<a target="_blank">`. The runtime hands such a link to a browser app (`window.openUrl`); a
 session without one (single-app `acdev dev`) refuses: `window.openUrl: acdev: window.openUrl is not supported in this
 session`. A link without a target would navigate the app window away from PeerTube.
-`head/50-external-links.js` (runtime only, by user agent): a plain left click on a link to another origin (or
+`head/50-external-links.js` (runtime only, by user agent): a plain left (or middle, `auxclick`) click on a link to another origin (or
 `mailto:`) and `window.open(<other origin>)` go to `acde:open` `open({ kind: 'open-link', url })` (capability
 `openFiles`, as Habitica's patch 0010), which opens the system's default browser; if that rejects, the old
-`window.open()` path runs. Checked in the headless session: a click on "Discover more platforms" leaves the window on
+`window.open()` path runs (inside try/catch: if it throws too, a warning is logged; `test/external-links.test.ts`). Checked in the headless session: a click on "Discover more platforms" leaves the window on
 PeerTube and calls `acde:open`, which this session also refuses (`apps.open is not supported in this session`, logged as a
 warning); the browser itself opening is to be checked on Dopame OS (Task 4's VM check). Same-origin `target=_blank` links
 ("Watch the video") load in the same window, which is fine.
+
+## 7. Frames cannot load pages from the app's backend (not fixable in the app)
+
+Share → Embed shows a preview `<iframe src="http://acde.local/videos/embed/<id>">`. In the runtime the frame shows
+`http://acde.local/videos/embed/<id>: Failed to fetch`. Probe (final fix wave, a test that appended frames to a
+PeerTube page): frames of `/videos/embed/<id>` (relative and absolute), `/api/v1/config/about` and `about:blank` all log
+`W acde-frame js: acde-dom: GET <url>: no network; refused`; a frame of an app public file
+(`/client/standalone/videos/test-embed.html`) loads and runs, but its own frame of `/videos/embed/test-embed.html` is
+refused the same way. So frame documents are fetched as network requests, not through the app's backend.
+The embed page itself carries the head fixes (`scripts/head-fixes.ts` injects them into
+`standalone/videos/embed.html`) and plays when opened as the window's page (e2e `plays and seeks`).
+Report text for the runtime: "In an app window, an `<iframe>` whose `src` is served by the app's backend (same origin
+as the page, e.g. `/videos/embed/<id>`) does not load: `acde-dom: GET …: no network; refused`, and the frame shows
+'Failed to fetch'. `fetch()` of the same URL from the page works. Expected: frames of the page's origin go to the app's
+backend like the page and its requests. acdev 1.2.3 / acde/1.1.1."
 
 ## Observations (no fix needed)
 
@@ -132,5 +148,5 @@ warning); the browser itself opening is to be checked on Dopame OS (Task 4's VM 
   `https`). Cosmetic; a one-line server patch (`sanitizeHost(…, CONFIG.WEBSERVER.SCHEME)`) would fix it — not done here
   (upstream rebuild was in use by the Task 2 fixes at the time).
 - Views count as `0` right after playing: PeerTube posts `/views` (204) and aggregates them later. Not a runtime issue.
-- In `acdev dev`, a change under `backend.files` (including `src/client-fixes`) restarts the backend and reloads the
+- In `acdev dev`, a change under `backend.files` (e.g. `upstream/client/dist/*/index.html` after `bun scripts/head-fixes.ts`) restarts the backend and reloads the
   window, which shows "Failed to fetch" for a moment. Development only.

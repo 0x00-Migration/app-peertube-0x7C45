@@ -38,7 +38,8 @@ en-US、zh-Hans-CN 两种语言、共享资源和嵌入页，不要 `.map`，18 
 开发依赖（锁文件多约 950 个包），而发布包里的前端就是同一份 v8.3.2 源码构建出来的。
 
 所以前端的问题不改源码，而是在 `src/client-fixes/head/` 里写小修正，由 `scripts/head-fixes.ts`（`postinstall` 运行）
-按文件名顺序内联到两个 `index.html` 的 `<head>` 最前面（`<meta charset>` 之后，带标记，可重复运行），比前端的任何脚本都早执行。
+按文件名顺序内联到 PeerTube 返回的页面——两个 `index.html` 和嵌入播放页 `standalone/videos/embed.html`（「分享 → 嵌入」的预览和别处的
+`<iframe>` 都是它）——的 `<head>` 最前面（`<meta charset>` 之后，带标记，可重复运行），比页面的任何脚本都早执行。
 没用 PeerTube 的「自定义 JavaScript / CSS」（`instance.customizations`）：它在 Angular 启动之后才执行，太晚；而且管理员在后台
 保存这个表单就会把它覆盖掉。
 
@@ -47,12 +48,12 @@ en-US、zh-Hans-CN 两种语言、共享资源和嵌入页，不要 `.map`，18 
 
 | 文件 | 改了什么 | 为什么 |
 |---|---|---|
-| `00-dopame.js` | 在 `<html>` 上设 `data-dopame` 标记 | 测试用来确认修正已经加载 |
+| `00-dopame.js` | 在 `<html>` 上设 `data-dopame="1"` 标记 | 看得出页面带着这些修正：端到端测试的第一个测试检查它（单元测试 `test/head-fixes.test.ts` 检查三个页面都内联了当前的修正） |
 | `10-enumerable-dom-members.js` | 把 `Event`、各种 `*Event`、`EventTarget`、`MutationObserver`、`IntersectionObserver`、`FileReader` 原型上的成员设为可枚举（浏览器按 WebIDL 本来就是） | 页面运行时里这些成员不可枚举。zone.js 用 `for…in` 复制成员，包出来的 `MutationObserver` 没有 `observe`（每页报 `top.observe is not a function`），`FileReader` 没有 `readAsArrayBuffer`；video.js 用 `for…in` 复制事件，丢了 `type`，播放器收不到任何事件：黑屏、没有控制条、不播放 |
 | `20-modal-before.css` | `.modal::before { display: none }` | 页面运行时给行内的 `::before` 算上了 `height: 100%`，所有对话框都被推到窗口下面看不见（例如管理员首次登录的欢迎框） |
 | `30-collapsed-menu.css` | 折叠菜单里的「发布」按钮 `width: auto` | 页面运行时把收缩宽度的固定定位盒子里 `width: 100%` 的行内块按整个窗口宽算，发布页折叠的菜单盖住了整个页面 |
 | `40-file-input.css` | PeerTube 透明文件输入框（`.button-file input`）的字号改成 `1rem` | 原来是 `font-size: 100px`，页面运行时里点它只触发 `click`，不打开文件选择框，没法选文件上传（头像、封面、字幕按钮同理） |
-| `50-external-links.js` | 只在页面运行时里：左键点到别的站点的链接（和 `mailto:`）、`window.open(别的站点)` 交给 `acde:open` 的 `open({ kind: 'open-link' })`（能力 `openFiles`），由系统默认浏览器打开；失败时退回原来的 `window.open` | 应用窗口没有地址栏：没有 `target` 的链接会把应用窗口本身导航走；`target=_blank` 的链接交给浏览器应用，没有浏览器应用的会话会拒绝 |
+| `50-external-links.js` | 只在页面运行时里：左键或中键点到别的站点的链接（和 `mailto:`）、`window.open(别的站点)` 交给 `acde:open` 的 `open({ kind: 'open-link' })`（能力 `openFiles`），由系统默认浏览器打开；失败时退回原来的 `window.open`（再失败只记一行警告） | 应用窗口没有地址栏：没有 `target` 的链接会把应用窗口本身导航走；`target=_blank` 的链接交给浏览器应用，没有浏览器应用的会话会拒绝 |
 
 另外 `scripts/web-public.sh` 把两个 `index.html` 里脚本、样式和字体（`url("./media/…")`）的相对地址改成绝对地址
 （`/client/<语言>/…`）：页面运行时不认 `<base href>`，否则 `/w/<id>` 这类页面上字体 404。
@@ -99,7 +100,7 @@ en-US、zh-Hans-CN 两种语言、共享资源和嵌入页，不要 `.map`，18 
 2. `scripts/client-release.sh`：下载官方发布包（sha256 `93103439…64ac13`，带重试和断点续传），只解出要的前端文件。
 3. `scripts/web-public.sh`：把前端硬链接到 `vendor/web/client/`，作为应用自己的文件（`"public"`）；页面运行时只从应用文件加载 ES 模块。
    同时把 `index.html` 里的地址改成绝对地址。
-4. `scripts/head-fixes.ts`：把 `src/client-fixes/head/` 内联进 `index.html`（见上）。
+4. `scripts/head-fixes.ts`：把 `src/client-fixes/head/` 内联进两个 `index.html` 和嵌入播放页 `standalone/videos/embed.html`（见上）。
 5. `scripts/valkey.sh`：从固定的源码包编译 Valkey 9.0.8（校验 sha256），`make BUILD_TLS=no USE_SYSTEMD=no`，strip。
 6. `scripts/ffmpeg.sh`：下载静态构建的 ffmpeg / ffprobe 7.0.2（两个文件都校验 sha256，带重试），见「许可证」。
 7. PostgreSQL 18.7 来自 npm 包 `@embedded-postgres/linux-x64@18.7.0-beta.19`（预编译，带自己的库）。它的安装脚本出错也不报，所以
@@ -147,13 +148,14 @@ en-US、zh-Hans-CN 两种语言、共享资源和嵌入页，不要 `.map`，18 
    在视频页「Add comment...」里写一条评论，点 Comment → 完全退出应用再打开，回到这个视频。
    应看到：评论还在，也还是登录状态。
 
-**自动验证：** `e2e/core.e2e.ts` 的 7 个测试在真实的页面运行时里操作界面（测试视频用随包的 ffmpeg 现场生成，不提交二进制文件）：
+**自动验证：** `e2e/core.e2e.ts` 的 7 个测试在真实的页面运行时里操作界面（测试视频用随包的 ffmpeg 现场生成，不提交二进制文件）。
+每个测试最后都检查后端没有未处理的错误、页面上没有 PeerTube 的错误提示框（`.p-toast-message-error`）：
 
 | 测试 | 对应 |
 |---|---|
-| `sets the admin password and logs in` | 1（全新数据目录：设置页 → 错误密码提示「Incorrect username or password」→ 正确密码登录，有 Administration 菜单） |
+| `sets the admin password and logs in` | 1（全新数据目录：设置页 → 错误密码提示「Incorrect username or password」→ 正确密码登录，有 Administration 菜单；页面带着前端修正） |
 | `uploads a video and waits for transcoding` | 2（30 秒 H.264 视频，经真实的文件选择框上传，等到「Published」） |
-| `plays and seeks` | 3（`readyState` ≥ 3 且时间在走；在进度条中间按下，等到真实的 `seeked` 事件，之后继续播放） |
+| `plays and seeks` | 3（`readyState` ≥ 3 且时间在走；在进度条中间按下，等到真实的 `seeked` 事件，之后继续播放；嵌入播放页 `/videos/embed/<id>` 带着前端修正，点播放后在播） |
 | `creates a channel and a playlist with the video` | 4 |
 | `posts a comment that survives restart` | 5（整个应用退出再启动） |
 | `a corrupt upload fails without crashing` | 随机字节显示「Video file unreadable.」；截断的 MP4 用已有部分发布；后端进程不变，没有未处理的错误 |
@@ -172,7 +174,8 @@ scripts/quality-check.sh        # 稳定性检查，约 15～20 分钟（见下�
 **稳定性检查：** `scripts/quality-check.sh` 把上面 7 个测试连跑两遍（第一遍从空数据目录开始，第二遍用第一遍留下的数据），每遍之后：
 后端日志里找 `unhandled` / `uncaught` / `Error:`（只允许两个故意损坏的上传各产生一行，数目必须正好对上）、PeerTube 的 `error:` 只能是
 「没配 SMTP」和那两行、页面日志里不能有未捕获的错误、每次后端启动都先有启动页且没有「Failed to fetch」、不能留下 PostgreSQL / Valkey /
-ffmpeg 进程。再跑 `quality/stability.e2e.ts`（`PEERTUBE_QUALITY=1`）：
+ffmpeg 进程、运行期间项目的构建没被重建过（acdev 的每个会话在项目里任何文件变动时都会重建共享的构建，正在跑的应用会因此坏掉：
+跑的时候别改项目里的文件，也别另开这个项目的 acdev 会话；脚本开始时发现有就拒绝运行）。再跑 `quality/stability.e2e.ts`（`PEERTUBE_QUALITY=1`）：
 `data is kept across a full quit; closing the last window shuts the backend down cleanly`（视频、频道、带视频的播放列表、评论在完全退出
 再打开后都在；关最后一个窗口后端正常退出，没有进程留下，再打开照常）和 `a 200 MB upload completes and plays`（约 220 MB 的 1080p 视频
 上传、发布、播放、拖动，打印时间和运行时内存；`PEERTUBE_LARGE_RUNS=N` 在全新数据目录里重复 N 次）。设了 `PEERTUBE_INSTALLED_XDG`
@@ -254,6 +257,10 @@ tmp/                        临时文件（TMPDIR）
   按下 3.3 秒后才送到，之后 15 秒内没有 `seeked`，画面停在开头附近，运行时内存从 1.64 GB 一直线性涨到 4.75 GB（约 237 MB/s，正好是 1080p
   30 帧的解码帧堆积速度），测试结束时还在涨。之后的 17 次拖动都在 42～159 ms 内完成、内存平稳，没再复现。在应用里找不到能消除它的办法，
   已作为运行时（acdev 1.2.3 / `acde/1.1.1`）的媒体问题记录。遇到时关掉窗口应能释放（没验证过）。
+- **「分享 → 嵌入」里的预览不显示（运行时的问题）：** 页面运行时不让 `<iframe>` 从应用的后端加载页面（日志：
+  `acde-dom: GET /videos/embed/<id>: no network; refused`；应用自己的静态文件可以），所以分享框「Embed」页的预览位置只显示
+  `http://acde.local/videos/embed/<id>: Failed to fetch`，首页等处的嵌入块同理。嵌入代码本身照常生成、可以复制；嵌入播放页带着前端修正，
+  直接打开 `/videos/embed/<id>` 能播放（端到端测试检查）。已作为运行时（acdev 1.2.3 / `acde/1.1.1`）的问题记录。
 - **外部链接交给系统浏览器没验证过：** 修正 `50-external-links.js` 在无头会话里确实调用了 `acde:open`，但无头会话拒绝打开浏览器
   （`apps.open is not supported in this session`），所以真的打开系统浏览器这一步没看到。
 - **外站内容：** PeerTube 的服务端按上面的配置不主动联系别的服务器（检查新版本、插件索引、远程搜索、联邦、导入、yt-dlp 更新都关了）。
@@ -270,8 +277,11 @@ tmp/                        临时文件（TMPDIR）
   明细见 `docs/superpowers/notes/2026-12-09-package.md`。
 - **随包的 PostgreSQL 带着 OpenSSL 1.1：** 来自 `@embedded-postgres/linux-x64` 的预编译包，OpenSSL 1.1 已停止维护；这里 PostgreSQL 只开
   Unix 套接字、不用 TLS。
-- **GPL 对应源码：** 随包的 ffmpeg 是第三方的静态构建（GPL-3.0），「许可证」里给了 FFmpeg 源码地址和构建者的说明，但本仓库没有存一份 ffmpeg
-  及其所有静态链接库的源码，也没核实构建者那边能取到完整的对应源码。
+- **GPL 对应源码：** 随包的 ffmpeg 是第三方的静态构建（GPL-3.0）。现在提供的是：GPL 全文、构建者的说明、`ffmpeg -version` 打出的完整
+  `configuration:` 行、每个静态链接库的确切版本、FFmpeg 源码地址（都在 `LICENSE-BUNDLED.md`），以及一份三年有效的书面承诺（GPLv3
+  第 6(b) 条）：向本仓库的维护者在 GitHub issues 里索取，就提供对应源码。本仓库没有存一份 ffmpeg 及其所有静态链接库的源码，也没核实构建者
+  那边能取到完整的对应源码；fontconfig、GMP、FriBidi、libxml2 和静态链接的 glibc 的版本构建者没写。自己从源码构建 ffmpeg 放在比赛之后
+  （会让安装多出几分钟的编译）。
 - **没自动化测过的情况：** 转码进行中退出应用、PostgreSQL 运行中后端被 SIGKILL（服务层的 SIGKILL 恢复有单元测试，PeerTube 整体没有）。
 - **日志里的无害信息：** PeerTube 启动时警告「started … with another domain name」（没有联邦，无影响）、上面说的 SMTP 一行；
   Valkey 的 `WARNING Memory overcommit must be enabled!`（取决于主机的 sysctl）；PostgreSQL 的启动 / 关机 `LOG` 行。
@@ -280,7 +290,7 @@ tmp/                        临时文件（TMPDIR）
 
 - **PeerTube**：AGPL-3.0（[LICENSE](LICENSE)）。本应用分发的是**修改过的** PeerTube；本仓库
   （https://github.com/0x00-Migration/app-peertube-0x7C45 ）就是它的对应源码：原项目固定的提交（`scripts/upstream-commit`）+ `patches/`
-  + 前端修正 `src/client-fixes/` + 构建脚本 `scripts/` + 适配层 `src/`，前端来自同一版本的官方发布包（`scripts/client-release.sh`，校验 sha256）；
+  + 前端修正 `src/client-fixes/head/` + 构建脚本 `scripts/` + 适配层 `src/`，前端来自同一版本的官方发布包（`scripts/client-release.sh`，校验 sha256）；
   按「安装与使用」构建就得到同样的包。本仓库的改动同样以 AGPL-3.0 发布。
 - **随包的其他程序**的来源、版本、sha256 和许可证见 [LICENSE-BUNDLED.md](LICENSE-BUNDLED.md)，许可证全文在 `licenses/`；
   `LICENSE`、`LICENSE-BUNDLED.md`、`licenses/` 和 embedded-postgres 的 `LICENSE.md` 都随包带上（`backend.files`）。简要：
@@ -288,7 +298,8 @@ tmp/                        临时文件（TMPDIR）
     `b6.1.1` 下载，未修改）。sha256：`ffmpeg-linux-x64.gz` `bfe8a8fc511530457b528c48d77b5737527b504a3797a9bc4866aeca69c2dffa`，
     `ffprobe-linux-x64.gz` `25d9b6ccb05e3d9de9e04e31e2506d8dd7f9f0418981965ac6df12e8d3afd067`（`scripts/ffmpeg.sh`）。
     源码：https://ffmpeg.org/releases/ffmpeg-7.0.2.tar.xz ，构建说明 https://johnvansickle.com/ffmpeg/ 。GPL 全文
-    `licenses/ffmpeg-GPL-3.0.txt`，构建者的说明（各库版本）`licenses/ffmpeg-build-README.txt`。
+    `licenses/ffmpeg-GPL-3.0.txt`，构建者的说明（各库版本）`licenses/ffmpeg-build-README.txt`；`configuration:` 行、各库版本表和
+    对应源码的书面承诺（GPLv3 §6(b)，三年，经本仓库 GitHub issues 索取）在 LICENSE-BUNDLED.md。
   - **Valkey 9.0.8**：BSD-3-Clause，`licenses/valkey-COPYING`。从源码编译：
     `https://codeload.github.com/valkey-io/valkey/tar.gz/refs/tags/9.0.8`，
     sha256 `bd14f6fb0ee8d5c0e7e78073ef9cb24168bddebbe1b0fbf057e1b8d4f342b585`（`scripts/valkey.sh`）。
@@ -306,7 +317,7 @@ scripts/postinstall.sh     bun install 的 postinstall：依次运行下面的�
 scripts/build-upstream.sh  取原项目、打补丁、装依赖、构建服务端、裁剪
 scripts/client-release.sh  下载官方发布包里的前端
 scripts/web-public.sh      前端链接到 vendor/web/，地址改成绝对地址
-scripts/head-fixes.ts      把 src/client-fixes/head/ 内联进 index.html
+scripts/head-fixes.ts      把 src/client-fixes/head/ 内联进 index.html 和 embed.html
 scripts/valkey.sh          下载、校验、编译 Valkey
 scripts/ffmpeg.sh          下载、校验静态 ffmpeg / ffprobe
 scripts/upstream-commit    原项目固定的提交号
@@ -315,7 +326,7 @@ scripts/quality-check.sh   稳定性检查：端到端测试连跑两遍并查�
 src/server.ts              薄后端入口
 src/backend/               服务、配置、启动页、设置页、运行时请求、关机
 src/setup/                 设置页
-src/client-fixes/head/     前端修正（内联进 index.html）
+src/client-fixes/head/     前端修正（内联进 index.html 和 embed.html）
 test/                      单元测试（bun test）
 e2e/                       核心功能的端到端测试（acdev test）
 quality/                   稳定性检查和已安装包的测试

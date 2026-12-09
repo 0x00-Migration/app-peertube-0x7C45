@@ -1,7 +1,8 @@
 #!/bin/sh
-# Fetch, patch and build the PeerTube server in upstream/. Run by the root package.json "postinstall" (first of three
-# steps; then scripts/client-release.sh and scripts/valkey.sh), so a plain `bun install` (CI: `bun install
-# --frozen-lockfile` on a clone without submodules) produces everything the app ships:
+# Fetch, patch and build the PeerTube server in upstream/. Run by the root package.json "postinstall"
+# (scripts/postinstall.sh, step 1 of 7; then the web client, the head fixes, Valkey, ffmpeg and the PostgreSQL check),
+# so a plain `bun install` (CI: `bun install --frozen-lockfile` on a clone without submodules) produces everything the
+# app ships; this step makes:
 #
 #   upstream/dist/                  server build (tsc -b server/tsconfig.json + tsc-alias, plus the files
 #                                   scripts/build/server.sh copies: core/static, core/assets, locales, upgrade.sh)

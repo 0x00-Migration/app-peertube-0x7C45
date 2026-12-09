@@ -6,8 +6,9 @@ applied to its working tree at build time (`scripts/patches.sh apply`). The orig
 Rules:
 
 - One patch, one change. Every patch is listed in the README's 「改了什么」 section with what it changes and why.
-- File names are `NNNN-short-topic.patch` (`0001-static-controller-imports.patch`): the number is the order they are
-  applied in.
+- File names are `NNNN-short-topic.patch` (`0002-shipped-locales-fallback.patch`): the number is the order they are
+  applied in (`scripts/patches.sh` sorts by name). Numbers need not be contiguous: `0010-no-ytdlp-update-without-imports`
+  follows `0004`. A new patch takes the next free number.
 - Patches are made with `git format-patch`, so each carries its own message explaining the change.
 
 Making or updating a patch:
@@ -21,7 +22,8 @@ git am ../patches/*.patch                 # the current patches, one commit each
 # edit, then commit just this change (or git rebase -i "$base" to amend an older one)
 git commit -am "Short topic: what and why"
 rm -f ../patches/*.patch
-git format-patch "$base" -o ../patches    # regenerates 0001-…, 0002-…, in order
+git format-patch "$base" -o ../patches    # regenerates them numbered 0001, 0002, … in order: rename each back to
+                                          # its name here (the fifth, 0005-…, is 0010-no-ytdlp-update-without-imports)
 git switch --detach "$base" && git branch -D dopame
 cd .. && scripts/patches.sh check
 ```
