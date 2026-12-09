@@ -1,4 +1,6 @@
 node_modules/
+# built or downloaded by scripts/postinstall.sh (Valkey, ffmpeg)
+vendor/
 .acde/
 # .acde-sdk/ is not ignored: package.json depends on file:./.acde-sdk, so CI needs it in the repository
 

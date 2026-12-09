@@ -1,0 +1,45 @@
+From a67b11f8cd455815eabe13585fc7628fc2929f80 Mon Sep 17 00:00:00 2001
+From: Dopame <dopame@localhost>
+Date: Wed, 9 Dec 2026 17:16:29 +0800
+Subject: [PATCH 2/2] Serve the default locale when a client locale is not
+ shipped
+
+The Dopame package keeps only the en-US and zh-Hans-CN client builds. A
+browser asking for another language (Accept-Language, clientLanguage cookie
+or /<lang>/ path) made the server read client/dist/<locale>/index.html,
+which does not exist, and answer 500 (ENOENT). Fall back to the default
+locale (en-US) when the locale's index.html is missing.
+---
+ server/core/lib/html/shared/page-html.ts | 9 ++++++++-
+ 1 file changed, 8 insertions(+), 1 deletion(-)
+
+diff --git a/server/core/lib/html/shared/page-html.ts b/server/core/lib/html/shared/page-html.ts
+index c8ecb90..fc07dd4 100644
+--- a/server/core/lib/html/shared/page-html.ts
++++ b/server/core/lib/html/shared/page-html.ts
+@@ -14,6 +14,7 @@ import { getDefaultRSSFeeds } from '@server/lib/rss.js'
+ import { getServerActor } from '@server/models/application/application.js'
+ import express from 'express'
+ import { pathExists } from 'fs-extra/esm'
++import { existsSync } from 'fs'
+ import { readFile } from 'fs/promises'
+ import { join } from 'path'
+ import { createLogger } from '../../../helpers/logger.js'
+@@ -142,7 +143,13 @@ export class PageHtml {
+       { cookie: req.cookies?.clientLanguage, paramLang, acceptLanguage: req.headers['accept-language'] }
+     )
+ 
+-    return join(root(), 'client', 'dist', buildFileLocale(lang), 'index.html')
++    const path = join(root(), 'client', 'dist', buildFileLocale(lang), 'index.html')
++
++    // Only some client locales may be shipped (the Dopame package keeps en-US and zh-Hans-CN):
++    // serve the default locale instead of failing with ENOENT for the others
++    if (!existsSync(path)) return join(root(), 'client', 'dist', buildFileLocale(getDefaultLocale()), 'index.html')
++
++    return path
+   }
+ 
+   // ---------------------------------------------------------------------------
+-- 
+2.53.0
+

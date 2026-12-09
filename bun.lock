@@ -4,12 +4,20 @@
   "workspaces": {
     "": {
       "name": "peertube",
+      "dependencies": {
+        "@embedded-postgres/linux-x64": "18.7.0-beta.19",
+      },
       "devDependencies": {
         "@acde/api": "file:./.acde-sdk",
       },
     },
   },
+  "trustedDependencies": [
+    "@embedded-postgres/linux-x64",
+  ],
   "packages": {
     "@acde/api": ["@acde/api@file:.acde-sdk", {}],
+
+    "@embedded-postgres/linux-x64": ["@embedded-postgres/linux-x64@18.7.0-beta.19", "", { "os": "linux", "cpu": "x64", "hasInstallScript": true }, "sha512-AtioykrKVZ5N+LNJWnxt1GW3p7yol7/s5nfcvnIpYR6jlCk+c3hHyHgc2c4tK5yeXC/+0uS1Wt53giu22C2yOA=="],
   }
 }

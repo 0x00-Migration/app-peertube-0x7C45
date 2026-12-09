@@ -25,3 +25,18 @@ git format-patch "$base" -o ../patches    # regenerates 0001-…, 0002-…, in o
 git switch --detach "$base" && git branch -D dopame
 cd .. && scripts/patches.sh check
 ```
+
+`0001-bun-lockfile.patch` is generated, not hand-written: it adds the `bun.lock` that `bun install --lockfile-only`
+migrates from upstream's `pnpm-lock.yaml`, with the workspaces trimmed to `packages/*` and `server` in
+`package.json` (the client is not built from source). To refresh it after changing the dependencies:
+
+```sh
+scripts/patches.sh reset && cd upstream
+bun install --lockfile-only                # migrates pnpm-lock.yaml and copies pnpm-workspace.yaml into package.json
+# edit package.json: "workspaces": ["packages/*", "server"]; delete "patchedDependencies" and "trustedDependencies"
+bun install --lockfile-only                # rewrites bun.lock for the trimmed workspaces
+git add package.json bun.lock && git commit -m "Bun lockfile: …"   # then format-patch as above
+```
+
+`upstream/node_modules` is installed with `--ignore-scripts`: no dependency's install script runs (see
+`scripts/build-upstream.sh` for the native addon allowlist and the packages pruned from the production install).
