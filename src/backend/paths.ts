@@ -53,7 +53,3 @@ export function ffprobeBin(): string {
   return join(appRoot(), 'vendor', 'ffmpeg', 'bin', 'ffprobe');
 }
 
-// JS and CSS injected into every PeerTube page (instance.customizations), see src/backend/config.ts.
-export function clientFixesDir(): string {
-  return join(appRoot(), 'src', 'client-fixes');
-}

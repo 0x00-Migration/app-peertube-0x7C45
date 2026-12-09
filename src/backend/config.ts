@@ -2,7 +2,7 @@
 // socket directory changes per start). It overrides upstream's config/default.yaml; NODE_CONFIG_DIR lists both.
 // Settings changed in PeerTube's admin UI go to <dataDir>/config/local-production.json (PEERTUBE_LOCAL_CONFIG),
 // which the config library reads last; enforceLocalConfig() undoes the few changes the app cannot run with.
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 export interface ConfigOptions {
@@ -13,7 +13,6 @@ export interface ConfigOptions {
   ffprobe: string;
   secret: string; // secrets.peertube (state.json)
   port: number; // what PeerTube listen()s on; the acde-listen preload turns it into <ACDE_APP_SOCKETS>/<port>.sock
-  clientFixesDir?: string; // *.js and *.css injected into every page (instance.customizations)
 }
 
 // Every key of upstream's `storage:` block, each one a directory under <dataDir>/storage.
@@ -29,16 +28,6 @@ export function storagePaths(dataDir: string): Record<string, string> {
   return Object.fromEntries(Object.entries(STORAGE_DIRS).map(([k, v]) => [k, `${join(dataDir, 'storage', v)}/`]));
 }
 
-// The client fixes, concatenated in file-name order (src/client-fixes/*.js, *.css).
-export function clientFixes(dir: string | undefined): { javascript: string; css: string } {
-  const read = (ext: string) => {
-    if (!dir || !existsSync(dir)) return '';
-    return readdirSync(dir).filter(f => f.endsWith(ext)).sort()
-      .map(f => `/* ${f} */\n${readFileSync(join(dir, f), 'utf8').trim()}\n`).join('\n');
-  };
-  return { javascript: read('.js'), css: read('.css') };
-}
-
 // YAML is JSON's superset: values are written as JSON strings, so nothing needs YAML escaping.
 function toYaml(value: unknown, indent = ''): string {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return ` ${JSON.stringify(value)}\n`;
@@ -48,7 +37,6 @@ function toYaml(value: unknown, indent = ''): string {
 }
 
 export function productionConfig(o: ConfigOptions): Record<string, unknown> {
-  const fixes = clientFixes(o.clientFixesDir);
   return {
     listen: { hostname: '127.0.0.1', port: o.port },
     // The page's origin in the Dopame runtime: every URL PeerTube builds (videos, thumbnails, API) is http://acde.local/…
@@ -90,7 +78,6 @@ export function productionConfig(o: ConfigOptions): Record<string, unknown> {
     video_studio: { enabled: false },
     video_transcription: { enabled: false },
     admin: { email: 'root@acde.local' },
-    instance: { customizations: fixes },
   };
 }
 

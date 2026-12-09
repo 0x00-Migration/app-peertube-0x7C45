@@ -48,7 +48,6 @@
       "node_modules/@embedded-postgres/linux-x64/native",
       "vendor/valkey/bin/valkey-server",
       "vendor/ffmpeg/bin",
-      "src/client-fixes",
       // licences of PeerTube and of the bundled programs (LICENSE-BUNDLED.md)
       "LICENSE",
       "LICENSE-BUNDLED.md",

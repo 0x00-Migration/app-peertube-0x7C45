@@ -33,11 +33,7 @@ const parse = (s: string) => (yamlLib ? yamlLib.load(s) : Bun.YAML.parse(s)) as 
 
 describe('production.yaml', () => {
   const data = '/data/peertube';
-  const fixes = tmp();
-  writeFileSync(join(fixes, '10-b.js'), 'window.b = 2;');
-  writeFileSync(join(fixes, '00-a.js'), 'window.a = "it\'s \\n";');
-  writeFileSync(join(fixes, '00-a.css'), '.x { color: red }');
-  const cfg = parse(productionYaml(opts(data, { clientFixesDir: fixes })));
+  const cfg = parse(productionYaml(opts(data)));
 
   test('webserver is http://acde.local:80, listening on the given port', () => {
     expect(cfg.webserver).toEqual({ https: false, hostname: 'acde.local', port: 80 });
@@ -87,16 +83,8 @@ describe('production.yaml', () => {
     expect(cfg.defaults.p2p.webapp.enabled).toBe(false);
   });
 
-  test('customizations carry the client fixes in file-name order, intact', () => {
-    const js: string = cfg.instance.customizations.javascript;
-    expect(js).toContain('window.a = "it\'s \\n";');
-    expect(js.indexOf('window.a')).toBeLessThan(js.indexOf('window.b'));
-    expect(cfg.instance.customizations.css).toContain('.x { color: red }');
-  });
-
-  test('the shipped client fixes are injected', () => {
-    const shipped = parse(productionYaml(opts(data, { clientFixesDir: join(import.meta.dir, '..', 'src', 'client-fixes') })));
-    expect(shipped.instance.customizations.javascript).toContain('dataset.dopame');
+  test('instance customizations are left to the admin (the page fixes are inlined in index.html instead)', () => {
+    expect(cfg.instance).toBeUndefined();
   });
 
   test('writeProductionYaml writes the file 0600 and creates the storage dirs', () => {

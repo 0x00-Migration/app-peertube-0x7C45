@@ -9,7 +9,7 @@ import { pathToFileURL } from 'node:url';
 import { configDir, enforceLocalConfig, writeProductionYaml } from './backend/config';
 import { shouldExitOnError } from './backend/fatal';
 import {
-  clientFixesDir, dataDir, ffmpegBin, ffprobeBin, pgBinDir, socketDir, upstreamRoot, valkeyBin,
+  dataDir, ffmpegBin, ffprobeBin, pgBinDir, socketDir, upstreamRoot, valkeyBin,
 } from './backend/paths';
 import { pgQuery, startServices, type Services } from './backend/services';
 import { fixRuntimeRequests } from './backend/runtime-requests';
@@ -251,7 +251,7 @@ async function main() {
   }
   writeProductionYaml({
     dataDir: dir, pgSocketDir: services.pgSocketDir, redisSocket: services.redisSocket,
-    ffmpeg: ffmpegBin(), ffprobe: ffprobeBin(), secret: state.secret, port: PORT, clientFixesDir: clientFixesDir(),
+    ffmpeg: ffmpegBin(), ffprobe: ffprobeBin(), secret: state.secret, port: PORT,
   });
   const reset = enforceLocalConfig(dir);
   if (reset.length) console.log(`[peertube] reset in local-production.json (HLS cannot play here): ${reset.join(', ')}`);
