@@ -1,5 +1,6 @@
-// Inline the page fixes of src/client-fixes/head/ (*.js, *.css, in file-name order) into the <head> of PeerTube's
-// index.html files (upstream/client/dist/<locale>/index.html, which PeerTube serves). Run by scripts/postinstall.sh
+// Inline the page fixes of src/client-fixes/head/ (*.js, *.css, in file-name order) into the <head> of the pages
+// PeerTube serves from upstream/client/dist (PAGES: the two locales' index.html and the embed player's page, which the
+// "Share → Embed" preview and every <iframe> of a video load). Run by scripts/postinstall.sh
 // after web-public.sh; idempotent (rewrites the block between the markers, prints "up to date" when unchanged).
 //
 // Why not instance.customizations.javascript (src/client-fixes/*.js): the client eval()s that only once Angular has
@@ -33,22 +34,26 @@ export function injectHead(html: string, block: string): string {
     return html.slice(0, start) + block + html.slice(end + END.length);
   }
   const charset = /<meta charset="[^"]*">/i.exec(html);
-  if (!charset) throw new Error('head-fixes: no <meta charset> in index.html');
+  if (!charset) throw new Error('head-fixes: no <meta charset> in the page');
   const at = charset.index + charset[0].length;
   return `${html.slice(0, at)}\n    ${block}${html.slice(at)}`;
 }
 
+// The pages of upstream/client/dist that get the block. The embed page needs the same fixes as the app's pages: its
+// player is video.js too (fix 10: without it the embed shows a black player).
+export const PAGES = ['en-US/index.html', 'zh-Hans-CN/index.html', 'standalone/videos/embed.html'];
+
 if (import.meta.main) {
   const root = join(import.meta.dir, '..');
   const block = headBlock(join(root, 'src/client-fixes/head'));
-  for (const loc of ['en-US', 'zh-Hans-CN']) {
-    const f = join(root, 'upstream/client/dist', loc, 'index.html');
+  for (const page of PAGES) {
+    const f = join(root, 'upstream/client/dist', page);
     const html = readFileSync(f, 'utf8');
     const out = injectHead(html, block);
-    if (out === html) { console.log(`head-fixes: ${loc}/index.html up to date`); continue; }
-    // Written to a new file and renamed: never a half-written index.html.
+    if (out === html) { console.log(`head-fixes: ${page} up to date`); continue; }
+    // Written to a new file and renamed: never a half-written page.
     writeFileSync(`${f}.tmp`, out);
     renameSync(`${f}.tmp`, f);
-    console.log(`head-fixes: ${loc}/index.html updated`);
+    console.log(`head-fixes: ${page} updated`);
   }
 }

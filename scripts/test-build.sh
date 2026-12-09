@@ -95,6 +95,10 @@ c="$u/client/dist"
 for f in en-US/index.html zh-Hans-CN/index.html standalone/videos/embed.html .dopame-stamp; do
   if [ -s "$c/$f" ]; then pass "(b) client/dist/$f exists"; else fail "(b) client/dist/$f missing"; fi
 done
+for f in en-US/index.html zh-Hans-CN/index.html standalone/videos/embed.html; do
+  if grep -q '<!-- dopame head fixes' "$c/$f" 2>/dev/null; then pass "(b) client/dist/$f carries the head fixes"
+  else fail "(b) client/dist/$f has no head fixes (scripts/head-fixes.ts)"; fi
+done
 if [ -n "$(find "$c/locale" -name '*.json' 2>/dev/null | head -n 1)" ]; then pass "(b) client/dist/locale/*.json present"
 else fail "(b) client/dist/locale/*.json missing"; fi
 n_map=$(find "$c" -name '*.map' -o -name '*.xlf' | wc -l)

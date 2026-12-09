@@ -1,8 +1,8 @@
 import { describe, expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { BEGIN, END, headBlock, injectHead } from '../scripts/head-fixes';
+import { BEGIN, END, headBlock, injectHead, PAGES } from '../scripts/head-fixes';
 
 const page = '<!DOCTYPE html>\n<html>\n  <head>\n    <meta charset="UTF-8">\n    <title>x</title>\n' +
   '    <script src="/client/en-US/polyfills.js" type="module"></script>\n  </head>\n</html>\n';
@@ -55,5 +55,23 @@ describe('head fixes', () => {
     }
     expect(readFileSync(join(import.meta.dir, '../src/client-fixes/head/50-external-links.js'), 'utf8'))
       .toContain("kind: 'open-link'");
+  });
+
+  test('the pages PeerTube serves get the block: both locales and the embed player', () => {
+    expect(PAGES).toEqual(['en-US/index.html', 'zh-Hans-CN/index.html', 'standalone/videos/embed.html']);
+  });
+
+  // After bun install (postinstall ran head-fixes.ts): every page carries the block of the current sources, once,
+  // before its first script.
+  const dist = join(import.meta.dir, '../upstream/client/dist');
+  test.skipIf(!existsSync(join(dist, PAGES[2])))('the installed pages carry the current block before their scripts', () => {
+    const block = headBlock(join(import.meta.dir, '../src/client-fixes/head'));
+    for (const page of PAGES) {
+      const html = readFileSync(join(dist, page), 'utf8');
+      expect(html.split(BEGIN).length).toBe(2);
+      expect(html).toContain(block);
+      // No script of the page before the block (the block's own <script> is the first one).
+      expect(html.slice(0, html.indexOf(BEGIN))).not.toContain('<script');
+    }
   });
 });
