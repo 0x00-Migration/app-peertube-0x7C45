@@ -201,7 +201,7 @@ ffmpeg 进程、运行期间项目的构建没被重建过（acdev 的每个会�
 
 ## 安装与使用
 
-**需要：** Bun 1.4.5（`package.json` 的 `packageManager`）、git、curl、gcc 和 make（编译 Valkey）、acdev 1.2.3、能上网（构建时下载
+**需要：** Bun 1.4.5（`package.json` 的 `packageManager`）、git、curl、gcc 和 make（编译 Valkey）、acdev 1.2.3-ces.7（比赛用的版本；开发时用 1.2.3，两个版本都跑过完整质量检查）、能上网（构建时下载
 原项目、依赖、前端发布包、ffmpeg 和 Valkey 源码，都校验 sha256 或固定在锁文件里）。不需要 Node。只支持 Linux x86_64。
 
 **构建和安装：**
@@ -267,7 +267,7 @@ tmp/                        临时文件（TMPDIR）
   页面里指向别的站点的链接（如「Discover more platforms」、文档、视频说明里的链接）只在用户点击时交给系统浏览器。没有逐页检查过页面
   加载时会不会请求外站资源；测过的核心流程里没有出现页面错误或卡住。
 - **还没在 Dopame OS 上运行过：** 本机没有 Dopame 桌面，`acdev vm start` 在本机没有 `/dev/vhost-vsock` 权限，所有测试（端到端、稳定性、
-  全新克隆构建后 `acdev install` 再打开）都在 acdev 1.2.3 的无头会话里跑（软件渲染）。
+  全新克隆构建后 `acdev install` 再打开）都在 acdev 1.2.3 和 1.2.3-ces.7 的无头会话里跑（软件渲染）。
 - **glibc：** `valkey-server` 在构建机上编译，要求构建机的 glibc 符号版本（本机构建的要求 `GLIBC_2.38`；CI 在 ubuntu-24.04 上，glibc
   2.39）；PostgreSQL 预编译包要求 `GLIBC_2.27`（它带的库最高 `GLIBC_2.25`）；ffmpeg / ffprobe 是静态链接的，不依赖系统 glibc（内核 ≥ 3.2）。
   glibc 比构建机旧的系统上 Valkey 可能启动不了；Dopame OS 的 glibc 版本没核实。
