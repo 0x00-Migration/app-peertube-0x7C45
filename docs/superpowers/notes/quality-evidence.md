@@ -14,7 +14,7 @@ the known 403 MB backend warning); `scripts/test-build.sh` (fresh clone) PASS, s
 | 跑得稳 (stable, two passes) | `scripts/quality-check.sh`: e2e twice on one data directory, backend logs, page errors, leftover processes | pass (see "Flaky once" below) |
 | Review Focus | e2e "a corrupt upload fails without crashing", "french browser gets the en-US page"; stability "a 200 MB upload completes and plays" | pass; large-file memory cost documented |
 | Dopame VM | 2026-12-10, by hand in the Dopame OS guest (section "Dopame OS guest" below) | pass after the front-door fix (before it: endless restart loop) |
-| 总管能调用 (actions) | `test/actions.test.ts`; `e2e/actions.e2e.ts` (run in both passes of `scripts/quality-check.sh`; result in the section "总管调用"); every action by hand in the Dopame OS guest with `acdev action --session vm` (section "总管调用" below) | pass; the system agent allowed every call without asking (rule 33) |
+| 总管能调用 (actions) | `test/actions.test.ts`; `e2e/actions.e2e.ts` (both passes of `scripts/quality-check.sh` on `9321b9a`: 10/10 each, with `e2e/core.e2e.ts`); every action by hand in the Dopame OS guest with `acdev action --session vm` (section "总管调用" below) | pass; the system agent allowed every call without asking (rule 33) |
 
 ## scripts/quality-check.sh
 
@@ -332,6 +332,23 @@ below, taken then). `acdev approvals`: none. Journal since that boot: only the S
 | | |
 |---|---|
 | ![video](quality-evidence/guest-5-action-video.png) the video `upload_video` put up, with the comment of `post_comment` | ![playlist](quality-evidence/guest-6-action-playlist.png) the public playlist of `create_playlist` in the new channel, holding that video (`add_to_playlist`) |
+
+**Final build in the guest (20:08).** After the review fixes (quoted action names, `get_status` on an expired
+sign-in, no handlers on the playlist embed player) the final build was pushed again (`reloaded peertube`; the
+guest's page has the new code) and PeerTube opened: `get_status` signed in as root, `list_channels` (no count: 4,
+the default of 10 not reached), `list_playlists` (4) answered `ok`; journal: only the SMTP notice; window closed.
+
+**Automated, on commit `9321b9a`** (2026-12-10, each command under the shared host lock): `bun test` 119 pass / 0
+fail (`test/actions.test.ts` 36); `acdev check` ok; `acdev build` ok (the known 403 MB backend warning);
+`scripts/quality-check.sh` **PASS** in 16 min 24 s: pass 1 and pass 2 each `10 tests in 2 files: 10 passed, 0 failed`
+(396 s, 405 s), 11 app session logs and 12 backend starts each, every log check passed; stability 2/2; no process
+left. No session log has acdev's `declares the action …, but its built code never names it` warning any more (it was
+in all 11 logs of each pass before the names were quoted: acdev looks for each declared name as a string). In the
+e2e run, `upload_video` reported `0`, `0.8 Uploaded`, `0.8 To transcode`, `0.99 To transcode 100%` and answered in
+5.2 s; the call with no window open answered in 4.8 s.
+The run before it (on `f52fb68`) failed in pass 1 with 5 of 10 tests not started: `acdev test e2e/` ran the two files
+at once, and both rebuilt the project's shared acdev build (`EEXIST` / `ENOTEMPTY` in
+`~/.cache/acdev/dev/<project>.next`). The check now runs one file at a time (`--workers 1`).
 
 ## Not covered here
 
