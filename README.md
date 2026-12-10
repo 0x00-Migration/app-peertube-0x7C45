@@ -60,20 +60,33 @@ en-US、zh-Hans-CN 两种语言、共享资源和嵌入页，不要 `.map`，18 
 
 ### 适配层（`src/`，不是补丁）
 
-- **薄后端入口 `src/server.ts`**：立刻在 `PORT` 上监听一个「PeerTube 正在启动」页（`src/backend/starting.ts`）→ 启动随包的
+- **薄后端入口 `src/server.ts`**：立刻在 `PORT` 上监听「前门」（`src/backend/front-door.ts`，见下）→ 启动随包的
   PostgreSQL 和 Valkey（`src/backend/services.ts`）→ 在数据目录写 `config/production.yaml`（`src/backend/config.ts`）→ 设置环境变量
   `NODE_CONFIG_DIR`（原项目的 `default.yaml` + 数据目录的配置）、`PEERTUBE_LOCAL_CONFIG`、`NODE_ENV=production`、
   `FFMPEG_PATH` / `FFPROBE_PATH`、`TMPDIR` → 第一次启动显示设置页，之后在本进程里 `import` 原项目构建出的
   `upstream/dist/server.js`。原项目的代码不经过 acdev 打包，构建产物和裁剪后的生产依赖通过 `backend.files` 原样带进包。
-- **启动页**：运行时只给后端约 10 秒开始监听，PeerTube（加上 PostgreSQL、Valkey）在质量检查里重启时要 4～8 秒才监听，负载高或首次
-  启动时更久，窗口会停在「Failed to fetch」。现在后端立刻监听（约 70 ms），页面先看到中英双语的「正在启动」页（HTTP 503，显示当前步骤：
-  PostgreSQL / Valkey 还是 PeerTube），它轮询 `/api/v1/config`，PeerTube 能应答后自己刷新；PeerTube 调 `listen()` 时这个页先让出
-  同一个套接字。60 秒没有进展时页面提示「启动比预期慢，可以退出再打开」；启动 600 秒后设置页和 PeerTube 都还没监听，后端退出
-  （让运行时重启；`PEERTUBE_STARTUP_LIMIT_MS` 可改，放这么宽是因为 PeerTube 的数据库迁移在它自己的加载里跑）。启动途中收到关机信号时，
-  已经启动的服务也会停掉。
+- **前门和启动页**（`src/backend/front-door.ts`、`src/backend/starting.ts`）：运行时只给后端约 10 秒开始监听，而 PeerTube（加上
+  PostgreSQL、Valkey）在 Dopame OS 上重启要 4.5～9 秒才监听，首次启动更久。所以后端一启动（约 0.1 秒）就用一个原始的 `net.Server`
+  在运行时的套接字上监听，并且一直由它占着，从不让给别人；设置页、PeerTube 和「正在启动」页各自监听运行时套接字目录里的私有套接字
+  （`pt-app.sock`、`pt-starting.sock`；PeerTube 的 `listen(端口, 主机, 回调)` 由 `src/server.ts` 里的包装改成监听这个路径）。
+  每个进来的连接按字节原样转发（HTTP keep-alive、上传、socket.io 的 WebSocket 都照常）：设置页或 PeerTube 已经在听，就直接转给它；
+  还没有，就先挂住，等它开始听再转过去，最多挂 2 秒（`HOLD_MS`），之后转给「正在启动」页。加载 PeerTube 的服务端代码会把事件循环卡住
+  5～8 秒，这期间本进程谁也答不了，所以加载之前先把挂住的连接（窗口的第一个请求）交给「正在启动」页，窗口先显示出来。
+  「正在启动」页中英双语（HTTP 503，每个回答都关连接，显示当前步骤：PostgreSQL / Valkey 还是 PeerTube），它轮询 `/api/v1/config`，
+  设置页或 PeerTube 应答后用 `location.replace(location.href)` 换成真正的页面（不用 `location.reload()`：在 Dopame OS 上刷新会重启
+  后端，见下面「Dopame OS 上每个窗口一个后端」）。60 秒没有进展时页面提示「启动比预期慢，可以退出再打开」；启动 600 秒后设置页和
+  PeerTube 都还没监听，后端退出（让运行时重启；`PEERTUBE_STARTUP_LIMIT_MS` 可改，放这么宽是因为 PeerTube 的数据库迁移在它自己的加载里
+  跑）。前门监听不了时后端以 1 退出。启动途中收到关机信号时，已经启动的服务也会停掉。
+- **Dopame OS 上每个窗口一个后端**：`backend.lifetime: "app"`（一个后端供所有窗口、刷新不重启）只在主机会话（`acdev dev` / `acdev test`）
+  里有效；Dopame OS 上每个窗口有自己的后端，页面每次 `location.reload()` 都会 SIGTERM 掉后端再启动一个新的（连同 PostgreSQL、Valkey），
+  普通导航（`location.href`、`replace`）不会（在 Dopame OS 虚拟机里用探针应用验证过，见
+  `docs/superpowers/notes/2026-12-09-runtime-compat.md` §8）。所以：刷新一次 = 窗口消失约 1～2 秒，再出现「正在启动」页，几秒后回到
+  PeerTube（虚拟机实测 7.5～11 秒，主要是 PeerTube 自己加载代码和启动的 5～7 秒）；不会循环。PeerTube 的前端只在「设置」里改了界面语言或
+  主题后才 `location.reload()`；登录、退出登录、设置页交给 PeerTube 都是普通导航，不重启后端。`"multiple": false`：两个窗口就是两个 PeerTube 服务端连同一个数据库、同一个套接字目录，不允许；
+  再次打开应用只会把已有窗口提到前面。
 - **设置页和管理员密码**（`src/backend/setup-page.ts`、`src/setup/index.html`）：原项目第一次启动时随机生成 root 密码，只打在日志里，
   应用里看不到。现在数据库里还没有用户时，先显示中英双语的设置页，让使用者给 `root` 设密码（PeerTube 自己的规则：8～50 个字符、不超过
-  72 字节；另外不许首尾空格），提交后设置页关掉，PeerTube 在同一个套接字上启动，用 `PT_INITIAL_ROOT_PASSWORD`（原项目
+  72 字节；另外不许首尾空格），提交后设置页关掉，PeerTube 在本进程里启动（前门把这期间的请求挂住或交给「正在启动」页），用 `PT_INITIAL_ROOT_PASSWORD`（原项目
   `installer.ts` 支持）创建 root，PeerTube 开始监听后这个环境变量就删掉。密码只以 bcrypt 散列存在 PeerTube 的数据库里：不写配置、
   不写日志（补丁 `0003`）、不写 `state.json`。PeerTube 首次启动失败时设置页提示重新设置。要不要显示设置页由数据库里有没有用户决定。
 - **生成的配置**（每次启动重写，手改会被覆盖）：`webserver` 是 `http://acde.local:80`（应用页面的来源）；数据库走套接字目录（trust 认证，
@@ -85,8 +98,8 @@ en-US、zh-Hans-CN 两种语言、共享资源和嵌入页，不要 `.map`，18 
   （HLS 和直播在页面运行时里放不了，见「已知问题」）；管理员的其他设置不动。
 - **运行时请求**（`src/backend/runtime-requests.ts`）：经 Unix 套接字来的请求没有远端地址，express-rate-limit 每个请求都抛错，
   现在记为 `127.0.0.1`；运行时发的 `Host: localhost` 改成 `acde.local`，否则 `/api/v1/oauth-clients/local` 返回 403，没法登录。
-- **关机**（`src/backend/shutdown.ts`）：收到 SIGTERM / SIGINT 时先跑 PeerTube 自己的优雅关机（最多 1.2 秒，它最后的 `process.exit`
-  被拦下），再停 Valkey 和 PostgreSQL，整个过程不超过 2.7 秒（运行时 3 秒后 SIGKILL；实测约 0.1 秒）。开始监听之前出现未捕获异常、或 PeerTube 启动失败
+- **关机**（`src/backend/shutdown.ts`）：收到 SIGTERM / SIGINT 时前门先停止接新连接，再跑 PeerTube 自己的优雅关机（最多 0.5 秒，它最后的 `process.exit`
+  被拦下），再停 Valkey 和 PostgreSQL（最多 1.5 秒后 SIGKILL，确认数据目录的服务进程都没了才放开锁），整个过程不超过 2.5 秒（运行时 3 秒后 SIGKILL；实测约 0.1 秒；Dopame OS 虚拟机里刚上传过视频时约 1.1 秒，PostgreSQL 的关机检查点占了大半）。开始监听之前出现未捕获异常、或 PeerTube 启动失败
   自己 `process.exit` 非零码，都先停服务再退出（让运行时重启），开始监听后只记日志（`src/backend/fatal.ts`），PeerTube 自己「出错就退出」的处理被换掉。
 
 ### 构建步骤（`bun install` 的 `postinstall`：`scripts/postinstall.sh`）
@@ -114,8 +127,8 @@ en-US、zh-Hans-CN 两种语言、共享资源和嵌入页，不要 `.map`，18 
 
 | 服务 | 版本 | 通信方式 | 存在哪 |
 |---|---|---|---|
-| PostgreSQL | 18.7（原项目 docker-compose 用 17） | AF_UNIX：`$ACDE_APP_SOCKETS/.s.PGSQL.5432`（`listen_addresses=''`，套接字权限 0700），用户 `peertube`，数据库 `peertube_prod`，扩展 `pg_trgm`、`unaccent` | `<数据目录>/pg` |
-| Valkey | 9.0.8（Redis 协议兼容；原项目用 Redis） | AF_UNIX：`$ACDE_APP_SOCKETS/redis.sock`（`--port 0`） | `<数据目录>/valkey`（AOF） |
+| PostgreSQL | 18.7（原项目 docker-compose 用 17） | AF_UNIX：`<数据目录>/run/.s.PGSQL.5432`（`listen_addresses=''`，套接字权限 0700），用户 `peertube`，数据库 `peertube_prod`，扩展 `pg_trgm`、`unaccent` | `<数据目录>/pg` |
+| Valkey | 9.0.8（Redis 协议兼容；原项目用 Redis） | AF_UNIX：`<数据目录>/run/redis.sock`（`--port 0`） | `<数据目录>/valkey`（AOF） |
 | ffmpeg / ffprobe | 7.0.2（静态构建；原项目要求 ≥ 4.3） | 由 PeerTube 按需作为子进程调用，不监听 | — |
 
 **现场安装的：** 无。
@@ -123,9 +136,13 @@ en-US、zh-Hans-CN 两种语言、共享资源和嵌入页，不要 `.map`，18 
 - PostgreSQL 和 Valkey 由后端启动，放在自己的进程组里：运行时关窗口时给后端的进程组发 SIGTERM，服务不会被同时杀掉，而是由后端按顺序停
   （PostgreSQL 用 SIGINT 快速关机，Valkey SIGTERM，超时 SIGKILL）。
 - 首次启动在数据目录里 `initdb`（先建在临时目录再改名，中途被杀不会留下半个库）；之后复用。
-- 同一个数据目录只能有一个后端拥有这两个服务（抽象 Unix 套接字当锁，持有者死了内核自动释放）；上一个后端被 SIGKILL 后留下的
-  PostgreSQL / Valkey，下一次启动时按「可执行文件 + 工作目录」认出来先停掉，再正常启动（单元测试 `test/services.test.ts` 用真实的程序测）。
-  这部分代码和 Misskey 迁移共用（`src/backend/services.ts` 来自 app-misskey-0x7C45）。
+- 同一个数据目录只能有一个后端拥有这两个服务：锁是对 `<数据目录>/services.lock` 的 `flock()`（经 `bun:ffi`；持有者死了内核自动释放），
+  服务的套接字在 `<数据目录>/run/`。Dopame OS 上每个窗口的后端在自己的沙箱里（自己的进程、网络和 /run 命名空间），只有数据目录是共享的，
+  所以锁和套接字都放在数据目录里：刷新时新后端可能在旧后端还在关机时就启动，它先复用旧后端的服务，旧后端停掉后在本进程里接管（同样的
+  套接字路径，PeerTube 的数据库和 Redis 连接自己重连）；还能应答却看不见的 PostgreSQL（在别的沙箱里）先等它停（最多 10 秒），停服务时确认
+  数据目录的服务进程都没了才放开锁，绝不会有两个 postmaster 用同一个库。上一个后端被 SIGKILL 后留下的 PostgreSQL / Valkey，下一次启动时按「可执行文件 + 工作目录」认出来先
+  停掉，再正常启动（单元测试 `test/services.test.ts` 用真实的程序测）。这部分代码和 Misskey 迁移共用（`src/backend/services.ts` 来自
+  app-misskey-0x7C45 提交 54e4f8a）。
 
 ## 核心功能怎么验
 
@@ -218,7 +235,8 @@ acdev install                   # 安装（会先再 build 一次）
 267 秒；再次 `bun install` 0 秒（每步「up to date」）。开发时用 `acdev dev`。
 
 **第一次打开：** 先看到「PeerTube 正在启动…」页，几秒后出现设置页，设好 root 的密码后 PeerTube 启动、首页出来，再登录。之后每次打开
-先看到几秒启动页（质量检查里后端启动到 PeerTube 监听 4～8 秒）。界面语言：系统语言是简体中文（如 zh-CN）时是简体中文，其他语言显示英文（法语测过）。
+先看到几秒启动页（后端启动到 PeerTube 监听：质量检查里 4～8 秒，Dopame OS 虚拟机里 4.5～9 秒）。在 Dopame OS 上刷新页面会重启后端
+（见「Dopame OS 上每个窗口一个后端」），同样先看到启动页。界面语言：系统语言是简体中文（如 zh-CN）时是简体中文，其他语言显示英文（法语测过）。
 
 **数据放在哪：** 应用数据目录（运行时给的 `$ACDE_APP_DATA`，也是后端的工作目录）：
 
@@ -231,9 +249,12 @@ config/production.yaml      每次启动重新生成的 PeerTube 配置
 config/local-production.json  管理员在后台改的设置（PeerTube 写；启动时只改回上面说的几项）
 state.json                  PeerTube 的 `secrets.peertube`（首次启动随机生成）和「管理员密码已设」标记，权限 0600
 tmp/                        临时文件（TMPDIR）
+run/                        PostgreSQL 和 Valkey 的套接字（运行时用）
+services.lock               谁拥有这两个服务的锁（flock）
 ```
 
-套接字在运行时给的 `$ACDE_APP_SOCKETS` 里，每次启动新建，不存数据。安装目录只读，运行时不写。完全退出再打开，以上数据都在
+PostgreSQL / Valkey 的套接字在数据目录的 `run/` 里（`services.lock` 是它们的锁），前门背后的私有套接字在运行时给的 `$ACDE_APP_SOCKETS`
+里，都不存数据。安装目录只读，运行时不写。完全退出再打开，以上数据都在
 （测试见上）；登录状态存在页面的本地存储里（PeerTube 自己的做法），重启后不用重新登录。
 
 **备份：** 先完全退出应用（确认没有窗口开着），再整个复制数据目录；恢复时在应用关着的情况下把它放回去。PostgreSQL 的文件只有在它停着时
@@ -261,16 +282,19 @@ tmp/                        临时文件（TMPDIR）
   `acde-dom: GET /videos/embed/<id>: no network; refused`；应用自己的静态文件可以），所以分享框「Embed」页的预览位置只显示
   `http://acde.local/videos/embed/<id>: Failed to fetch`，首页等处的嵌入块同理。嵌入代码本身照常生成、可以复制；嵌入播放页带着前端修正，
   直接打开 `/videos/embed/<id>` 能播放（端到端测试检查）。已作为运行时（acdev 1.2.3 / `acde/1.1.1`）的问题记录。
-- **外部链接交给系统浏览器没验证过：** 修正 `50-external-links.js` 在无头会话里确实调用了 `acde:open`，但无头会话拒绝打开浏览器
-  （`apps.open is not supported in this session`），所以真的打开系统浏览器这一步没看到。
 - **外站内容：** PeerTube 的服务端按上面的配置不主动联系别的服务器（检查新版本、插件索引、远程搜索、联邦、导入、yt-dlp 更新都关了）。
   页面里指向别的站点的链接（如「Discover more platforms」、文档、视频说明里的链接）只在用户点击时交给系统浏览器。没有逐页检查过页面
   加载时会不会请求外站资源；测过的核心流程里没有出现页面错误或卡住。
-- **还没在 Dopame OS 上运行过：** 本机没有 Dopame 桌面，`acdev vm start` 在本机没有 `/dev/vhost-vsock` 权限，所有测试（端到端、稳定性、
-  全新克隆构建后 `acdev install` 再打开）都在 acdev 1.2.3 和 1.2.3-ces.7 的无头会话里跑（软件渲染）。
+- **Dopame OS 上只手动验证过：** 在 Dopame OS 虚拟机（`acdev vm`，镜像 `dopameos-20261209-1`，acdev 1.2.3-ces.7）里手动走过：首次打开 →
+  设置页 → 设密码 → 登录 → 上传 → 发布 → 播放 / 拖动 → 频道、播放列表、评论 → 刷新（不循环）→ 退出（没有进程留下）→ 再打开（数据都在），点外站链接会在系统浏览器（Firefox）里打开，
+  见 `docs/superpowers/notes/quality-evidence.md` 的「Dopame OS guest」。自动化的端到端测试和稳定性检查跑在 acdev 的无头会话里（一个
+  后端、刷新不重启），没有在虚拟机里跑。虚拟机里的文件选择框走系统门户，`acdev choose` 答不了，所以那里的上传是用页面里的 `fetch` 调
+  上传接口做的（文件选择框本身在无头会话里测过）。
+- **刷新会重启后端（Dopame OS 的设计）：** 见上；刷新后窗口先消失一两秒，再显示启动页，7.5～11 秒后回到 PeerTube（其中 5～7 秒是 PeerTube 自己加载代码和启动，应用里缩短不了）。PeerTube 自己的前端
+  只在改了需要刷新的个人设置（界面语言、主题）后才 `location.reload()`。
 - **glibc：** `valkey-server` 在构建机上编译，要求构建机的 glibc 符号版本（本机构建的要求 `GLIBC_2.38`；CI 在 ubuntu-24.04 上，glibc
   2.39）；PostgreSQL 预编译包要求 `GLIBC_2.27`（它带的库最高 `GLIBC_2.25`）；ffmpeg / ffprobe 是静态链接的，不依赖系统 glibc（内核 ≥ 3.2）。
-  glibc 比构建机旧的系统上 Valkey 可能启动不了；Dopame OS 的 glibc 版本没核实。
+  glibc 比构建机旧的系统上 Valkey 可能启动不了；Dopame OS 虚拟机（Nix，nix-ld，glibc 2.44）里 PostgreSQL、Valkey、ffmpeg、ffprobe 都能运行（核实过）。
 - **静态 ffmpeg 不能解析域名：** 静态链接 glibc 的构建做不了 DNS 解析。PeerTube 这里只让它处理本地文件，不影响；导入（关着）若交给 ffmpeg
   远程地址会失败。
 - **包较大：** `.acde/` 约 540 MB（acdev 报后端 403 MB），其中 ffmpeg + ffprobe 153 MB、PeerTube 的生产依赖 275 MB、PostgreSQL 60 MB。
@@ -324,7 +348,7 @@ scripts/upstream-commit    原项目固定的提交号
 scripts/test-build.sh      从提交的 HEAD 全新克隆（PATH 里没有 node），跑两遍 bun install，检查构建结果，再 acdev build
 scripts/quality-check.sh   稳定性检查：端到端测试连跑两遍并查日志，数据保留、关窗口、大文件
 src/server.ts              薄后端入口
-src/backend/               服务、配置、启动页、设置页、运行时请求、关机
+src/backend/               前门、服务、配置、启动页、设置页、运行时请求、关机
 src/setup/                 设置页
 src/client-fixes/head/     前端修正（内联进 index.html 和 embed.html）
 test/                      单元测试（bun test）

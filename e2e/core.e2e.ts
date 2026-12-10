@@ -202,9 +202,11 @@ test('a corrupt upload fails without crashing', async () => {
     const [pid] = backendPids(session);
     expect(pid).toBeGreaterThan(0);
 
-    // Not a video at all (random bytes named .mp4): refused at upload, with PeerTube's message on the page.
+    // Not a video at all (text named .mp4): refused at upload, with PeerTube's message on the page.
     const garbage = join(HOME, 'corrupt.mp4');
-    writeFileSync(garbage, crypto.getRandomValues(new Uint8Array(64 * 1024)));
+    // Fixed bytes, not random ones: random data is now and then probed by ffprobe as some audio format (seen once in
+    // the 2026-12-10 quality run: the upload was accepted and its transcoding job failed instead).
+    writeFileSync(garbage, Buffer.alloc(64 * 1024, 'this is not a video file\n'));
     await menuLink(app, 'Publish');
     const select = fileButton(app);
     await expect(select).toBeVisible({ timeout: 30_000 });

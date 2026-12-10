@@ -96,3 +96,35 @@ export function makeShutdown(options: ShutdownOptions): { (signal: string, code?
   };
   return Object.defineProperty(run, 'started', { get: () => started }) as typeof run & { readonly started: boolean };
 }
+
+// After PeerTube's own graceful shutdown, some of its Redis clients (BullMQ's flow producer) are still open and try to
+// reconnect once Valkey has stopped; PeerTube logs each failure as an `error:` entry ("Error in flow producer …
+// connect ENOENT …/redis.sock"). Seen in the Dopame OS guest on a reload right after jobs were queued. While the
+// services stop that is expected: those entries (winston writes each one to stdout in one write) are counted and summed
+// up in one line instead. Only from the shutdown's call on (src/server.ts calls this after PeerTube's own shutdown), and
+// only error entries about a failed Redis connection; every other entry is written as before. Returns the function that
+// ends the quiet time.
+export const PEERTUBE_ERROR_ENTRY = /^\[[^\]]+\] \d{4}-\d\d-\d\d [\d:.]+ error: /;
+const REDIS_CONNECTION_FAILED = /(connect (ENOENT|ECONNREFUSED)|Connection is closed)[^\n]*/;
+const ABOUT_REDIS = /redis|flow producer|ioredis|bullmq/i;
+export function isRedisConnectionError(entry: string): boolean {
+  return PEERTUBE_ERROR_ENTRY.test(entry) && REDIS_CONNECTION_FAILED.test(entry) && ABOUT_REDIS.test(entry);
+}
+export function quietPeerTubeErrors(out: { write: (...a: any[]) => boolean } = process.stdout,
+  log: (line: string) => void = line => console.log(line)): () => void {
+  const write = out.write;
+  let dropped = 0;
+  let first = '';
+  out.write = function (this: unknown, chunk: unknown, ...rest: unknown[]) {
+    const text = typeof chunk === 'string' ? chunk : chunk instanceof Uint8Array ? Buffer.from(chunk).toString() : '';
+    if (isRedisConnectionError(text)) {
+      if (!dropped++) first = text.split('\n')[0].replace(PEERTUBE_ERROR_ENTRY, '').slice(0, 80);
+      return true;
+    }
+    return (write as (...a: unknown[]) => boolean).call(this, chunk, ...rest);
+  };
+  return () => {
+    out.write = write;
+    if (dropped) log(`[peertube] shutdown: ${dropped} Redis connection errors of PeerTube while the services stopped (first: ${first})`);
+  };
+}

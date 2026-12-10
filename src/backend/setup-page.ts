@@ -1,7 +1,8 @@
 // The page shown on the first start, before PeerTube runs: the user chooses the password of the `root` administrator.
 // Every GET returns it; POST /__setup/password { password } checks the password against PeerTube's rules and, when
 // it is valid, answers { ok: true }, closes this server and hands the password to onPassword (which starts PeerTube
-// in this process, on the same socket). The password only travels in memory.
+// in this process). It listens on `target`: in the app, a private socket behind the front door (front-door.ts). The
+// password only travels in memory.
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import template from '../setup/index.html' with { type: 'text' };
 
@@ -54,7 +55,7 @@ function send(res: ServerResponse, status: number, type: string, body: string) {
 
 const json = (res: ServerResponse, status: number, value: unknown) => send(res, status, 'application/json', JSON.stringify(value));
 
-export function serveSetup(port: number, onPassword: (password: string) => void | Promise<void>): Server {
+export function serveSetup(target: number | string, onPassword: (password: string) => void | Promise<void>): Server {
   let accepted = false;
   const server = createServer(async (req, res) => {
     const path = new URL(req.url ?? '/', 'http://local').pathname;
@@ -86,6 +87,6 @@ export function serveSetup(port: number, onPassword: (password: string) => void 
     if (req.method === 'GET' || req.method === 'HEAD') return send(res, 200, 'text/html; charset=utf-8', renderSetup());
     send(res, 405, 'text/plain', 'method not allowed');
   });
-  server.listen(port, () => console.log('[peertube] no administrator yet; serving the setup page'));
+  server.listen(target, () => console.log('[peertube] no administrator yet; serving the setup page'));
   return server;
 }

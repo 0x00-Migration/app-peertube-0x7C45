@@ -121,3 +121,24 @@ describe('guardExit', () => {
     expect(await hook.exited).toBe(0);
   });
 });
+
+describe('quietPeerTubeErrors', () => {
+  test("drops PeerTube's error entries while the services stop, sums them up, keeps everything else", async () => {
+    const { quietPeerTubeErrors } = await import('../src/backend/shutdown');
+    const written: string[] = [];
+    const out = { write: (chunk: string) => { written.push(chunk); return true; } };
+    const logged: string[] = [];
+    const end = quietPeerTubeErrors(out, line => logged.push(line));
+    out.write('[acde.local:80] 2026-12-10 11:56:02.862 error: Error in flow producer {\n  "message": "connect ENOENT /d/run/redis.sock"\n}\n');
+    // Any other error entry still shows.
+    out.write('[acde.local:80] 2026-12-10 11:56:02.880 error: Cannot execute job 7 in queue transcoding.\n');
+    out.write('[acde.local:80] 2026-12-10 11:56:02.900 info: PeerTube gracefully shut down.\n');
+    out.write('[services] stopped\n');
+    end();
+    expect(written).toEqual(['[acde.local:80] 2026-12-10 11:56:02.880 error: Cannot execute job 7 in queue transcoding.\n',
+      '[acde.local:80] 2026-12-10 11:56:02.900 info: PeerTube gracefully shut down.\n', '[services] stopped\n']);
+    expect(logged).toEqual(['[peertube] shutdown: 1 Redis connection errors of PeerTube while the services stopped (first: Error in flow producer {)']);
+    out.write('[acde.local:80] 2026-12-10 11:57:00.000 error: later\n');
+    expect(written.at(-1)).toContain('later');
+  });
+});

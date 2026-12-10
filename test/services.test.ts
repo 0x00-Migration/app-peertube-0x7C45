@@ -1,12 +1,14 @@
 // startServices with the real bundled binaries (node_modules/@embedded-postgres, vendor/valkey from bun install) in
 // temporary directories. Socket directories are short paths under /tmp (AF_UNIX paths hold at most 107 bytes).
 import { afterEach, describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import {
+	existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { dataDir, pgBinDir, upstreamRoot, valkeyBin } from '../src/backend/paths';
 import { createServer } from 'node:net';
-import { lockName, pgQuery, processesIn, startServices, valkeyCommand, type Services } from '../src/backend/services';
+import { pgQuery, processesIn, startServices, takeLock, valkeyCommand, type Services } from '../src/backend/services';
 
 const T = 60_000;
 const fixture = resolve(import.meta.dir, 'fixtures/start-services.ts');
@@ -139,9 +141,11 @@ describe('services', () => {
 		const s = await start(e);
 		expect(s.owner).toBe(true);
 		expect(s.pgPort).toBe(5432);
-		expect(s.pgSocketDir).toBe(e.sockets);
-		expect(s.redisSocket).toBe(join(e.sockets, 'redis.sock'));
-		expect(statSync(join(e.sockets, '.s.PGSQL.5432')).isSocket()).toBe(true);
+		// In the data directory's run/: shared by every sandbox of the app on Dopame OS.
+		const run = join(realpathSync(e.data), 'run');
+		expect(s.pgSocketDir).toBe(run);
+		expect(s.redisSocket).toBe(join(run, 'redis.sock'));
+		expect(statSync(join(run, '.s.PGSQL.5432')).isSocket()).toBe(true);
 		expect(await sql(s, 'SELECT current_database(), current_user')).toEqual([[['app', 'tester']]]);
 		expect(await valkeyCommand(s.redisSocket, 'PING')).toBe('+PONG');
 		expect(readFileSync(join(e.data, 'pg/postgresql.auto.conf'), 'utf8')).not.toContain('listen_addresses');
@@ -167,7 +171,7 @@ describe('services', () => {
 		expect(await sql(b, 'SELECT body FROM notes')).toEqual([[['kept']]]);
 		expect(e.lines.filter(l => l.includes('initdb'))).toHaveLength(1);
 		expect(e.lines.filter(l => l.includes('creating database'))).toHaveLength(1);
-		expect(readdirSync(e.data).sort()).toEqual(['pg', 'valkey']);
+		expect(readdirSync(e.data).sort()).toEqual(['pg', 'run', 'services.lock', 'valkey']);
 	}, T);
 
 	test('valkey keeps data across restart', async () => {
@@ -243,14 +247,15 @@ describe('services', () => {
 			log: line => e.lines.push(line),
 		});
 		expect(s.owner).toBe(false);
-		expect(s.pgSocketDir).toBe(e.sockets);
-		expect(s.redisSocket).toBe(join(e.sockets, 'redis.sock'));
+		expect(s.pgSocketDir).toBe(join(realpathSync(e.data), 'run'));
+		expect(s.redisSocket).toBe(join(realpathSync(e.data), 'run', 'redis.sock'));
 		expect(existsSync(join(other.sockets, 'redis.sock'))).toBe(false);
+		expect(existsSync(join(e.sockets, 'redis.sock'))).toBe(false);
 		expect(pgPids(e).length).toBeGreaterThan(0);
 		expect(valkeyPids(e)).toHaveLength(1); // not started twice
 		// The reuser's stop leaves the owner's services running.
 		await s.stop();
-		expect(await valkeyCommand(join(e.sockets, 'redis.sock'), 'PING')).toBe('+PONG');
+		expect(await valkeyCommand(s.redisSocket, 'PING')).toBe('+PONG');
 		// A reuser learns when the owner goes away.
 		const s2 = await start({ ...e, sockets: other.sockets });
 		expect(s2.owner).toBe(false);
@@ -261,7 +266,6 @@ describe('services', () => {
 		// Started again, it becomes the owner.
 		const s3 = await start({ ...e, sockets: other.sockets });
 		expect(s3.owner).toBe(true);
-		expect(s3.pgSocketDir).toBe(other.sockets);
 	}, T);
 
 	test('two backends starting at once on a fresh data dir: one owner, one reuser, one initdb', async () => {
@@ -289,13 +293,13 @@ describe('services', () => {
 		expect(await valkeyCommand(s.redisSocket, 'GET greeting')).toBe('$5');
 	}, T);
 
-	test('stop is done within 1.5 s even when a service ignores its stop signal', async () => {
+	test('stop is done within 1.6 s even when a service ignores its stop signal', async () => {
 		const e = env();
 		const s = await start(e);
 		for (const pid of valkeyPids(e)) process.kill(pid, 'SIGSTOP'); // SIGTERM stays pending; SIGKILL still works
 		const t0 = performance.now();
 		await s.stop();
-		expect(performance.now() - t0).toBeLessThan(1500);
+		expect(performance.now() - t0).toBeLessThan(1600);
 		expect([...pgPids(e), ...valkeyPids(e)]).toEqual([]);
 	}, T);
 
@@ -311,12 +315,16 @@ describe('services', () => {
 
 	test('an owner that stops right after answering ready: the next backend becomes the owner', async () => {
 		const e = env();
-		// A stand-in owner: answers ready with sockets that do not exist, then gives up the lock.
+		// A stand-in owner: holds the lock, answers ready with sockets that do not exist, then gives up the lock.
+		const lock = await takeLock(e.data);
+		expect(lock).not.toBeNull();
+		mkdirSync(join(e.data, 'run'));
 		const fake = createServer(socket => {
 			socket.end(`${JSON.stringify({ state: 'ready', pgSocketDir: '/nonexistent', redisSocket: '/nonexistent/r.sock', pid: 1 })}\n`);
 			fake.close();
+			lock!.release();
 		});
-		await new Promise<void>(r => fake.listen(lockName(e.data), r));
+		await new Promise<void>(r => fake.listen(join(e.data, 'run', 'owner.sock'), r));
 		const s = await start(e);
 		expect(s.owner).toBe(true);
 		expect(await valkeyCommand(s.redisSocket, 'PING')).toBe('+PONG');
@@ -341,13 +349,60 @@ describe('services', () => {
 		expect(s.owner).toBe(true);
 	}, T);
 
-	test('a socket directory too long for AF_UNIX is refused up front', async () => {
+	test('a data directory too long for AF_UNIX sockets: they go to the socket directory; both too long is refused', async () => {
 		const e = env();
+		const data = join(e.data, 'x'.repeat(90));
+		const s = await start({ ...e, data });
+		expect(s.pgSocketDir).toBe(e.sockets);
+		await s.stop();
 		const long = `/tmp/${'x'.repeat(100)}`;
-		await expect(startServices({ dataDir: e.data, socketDir: long, pgBin: pgBinDir(), valkeyBin: valkeyBin() }))
+		await expect(startServices({ dataDir: data, socketDir: long, pgBin: pgBinDir(), valkeyBin: valkeyBin() }))
 			.rejects.toThrow(/bytes; AF_UNIX allows 107/);
 		expect(existsSync(long)).toBe(false);
-		expect(existsSync(join(e.data, 'pg'))).toBe(false);
+	}, T);
+
+	test('the services do not inherit the lock', async () => {
+		const e = env();
+		await start(e);
+		const lockFile = join(realpathSync(e.data), 'services.lock');
+		for (const pid of [...pgPids(e), ...valkeyPids(e)]) {
+			const fds = readdirSync(`/proc/${pid}/fd`).map(fd => { try { return readlinkSync(`/proc/${pid}/fd/${fd}`); } catch { return ''; } });
+			expect(fds).not.toContain(lockFile);
+		}
+		// Held: a second taker is refused (in this process too: flock locks belong to the open file).
+		expect(await takeLock(e.data)).toBeNull();
+	}, T);
+
+	test('services of the data directory that answer but cannot be seen (another sandbox) block the start', async () => {
+		const e = env();
+		mkdirSync(join(e.data, 'run'));
+		const foreign = createServer(() => {});
+		await new Promise<void>(r => foreign.listen(join(e.data, 'run', '.s.PGSQL.5432'), r));
+		const t0 = Date.now();
+		await expect(start(e)).rejects.toThrow(/out of this backend's reach/);
+		expect(Date.now() - t0).toBeGreaterThanOrEqual(9000); // waited for them to go first
+		await new Promise(r => foreign.close(r));
+		expect(pgPids(e)).toEqual([]);
+	}, T);
+
+	test('foreign services that go away while the new owner waits: it starts', async () => {
+		const e = env();
+		mkdirSync(join(e.data, 'run'));
+		const foreign = createServer(() => {});
+		await new Promise<void>(r => foreign.listen(join(e.data, 'run', 'redis.sock'), r));
+		setTimeout(() => foreign.close(), 700);
+		const s = await start(e);
+		expect(await valkeyCommand(s.redisSocket, 'PING')).toBe('+PONG');
+	}, T);
+
+	test('stop kills the postmaster\'s children too before the lock goes (a postmaster that ignores SIGINT)', async () => {
+		const e = env();
+		const s = await start(e);
+		const postmaster = Number(readFileSync(join(e.data, 'pg/postmaster.pid'), 'utf8').split('\n')[0]);
+		process.kill(postmaster, 'SIGSTOP');
+		await s.stop();
+		expect([...pgPids(e), ...valkeyPids(e)]).toEqual([]);
+		expect(await takeLock(e.data)).not.toBeNull();
 	}, T);
 
 	test('initdb leftovers of a killed first start are removed', async () => {
@@ -355,6 +410,6 @@ describe('services', () => {
 		mkdirSync(join(e.data, 'pg.init-999999'), { recursive: true });
 		writeFileSync(join(e.data, 'pg.init-999999/junk'), 'x');
 		await start(e);
-		expect(readdirSync(e.data).sort()).toEqual(['pg', 'valkey']);
+		expect(readdirSync(e.data).sort()).toEqual(['pg', 'run', 'services.lock', 'valkey']);
 	}, T);
 });

@@ -136,6 +136,89 @@ as the page, e.g. `/videos/embed/<id>`) does not load: `acde-dom: GET …: no ne
 'Failed to fetch'. `fetch()` of the same URL from the page works. Expected: frames of the page's origin go to the app's
 backend like the page and its requests. acdev 1.2.3 / acde/1.1.1."
 
+## 8. Dopame OS: one backend per window, restarted by every reload (found in the guest)
+
+Found on a real Dopame OS guest (`acdev vm`, image `dopameos-20261209-1`, acdev 1.2.3-ces.7), never in `acdev dev` /
+`acdev test`, which keep one backend per app.
+
+**Symptom.** First open of the package in the guest: the window flickered between the starting page and the setup page
+forever. The journal showed 53 backend starts in about two minutes: `SIGTERM: shutting down` → services stopped →
+`[peertube#backend] started` → `starting page listening` → `serving the setup page` → `windowclose` / `windowopen` → …
+
+**Evidence.**
+
+- The manifest docs of 1.2.3-ces.7 (`skills/acdev/references/reference/manifest.md`, `backend.lifetime`): `app` is for
+  host sessions only, "an acdes session keeps one per window".
+- Probe app (a raw `net.Server` that answers `/hold/<ms>` after that delay), pushed to the guest:
+  `location.reload()` stops the backend and starts a new one (new pid, journal `stopped` / `started`); `location.href =
+  …`, `location.assign(…)`, `location.replace(location.href)` and `location.href = location.href` do not (the same
+  backend answers, its uptime keeps growing). Every full navigation is a `windowclose` + `windowopen` in the journal.
+- The runtime does not time out a request: a navigation held 65 s and a `fetch` held 40 s were answered normally.
+- While a navigation is held the window is not on the screen (`acdev shot`: "no window of its on the screen"); a new
+  window appears only with its first answer.
+- The starting page reloaded itself with `location.reload()` once `/api/v1/config` answered anything but its 503; the
+  setup page answers 409, so: reload → new backend → starting page → setup page listens → reload → …
+- Loading PeerTube's server (`import` of `upstream/dist/server.js`) blocks the event loop for 5–8 s in the guest: the
+  starting page, served from the same process, could not answer then either (a window opened 6.5 s after its
+  backend's start).
+
+**Fix.**
+
+- `src/backend/front-door.ts`: the backend listens on the runtime's socket with a raw `net.Server` from its first
+  moment and never hands that socket over. The setup page and PeerTube listen on private sockets in
+  `$ACDE_APP_SOCKETS` (`pt-app.sock`; the `http.Server.prototype.listen` wrapper in `src/server.ts` turns PeerTube's
+  `listen(port, host, cb)` into `listen(<path>, cb)`; the acde-listen preload passes a path through unchanged — its
+  `nodeArgs()` returns null for a string that is not a number and for `{ path }`), the starting page on `pt-starting.sock`.
+  Each connection is piped byte for byte (HTTP keep-alive, uploads, socket.io upgrades) to the app when it listens, else
+  held until it does, at most `HOLD_MS` (2 s), then piped to the starting page. Starting-page answers close their
+  connection, so its next poll goes through the front door again.
+- Before PeerTube's blocking load, held connections go to the starting page at once (after waiting ≤ 1.5 s for the
+  window's first request), so the window shows something; its next poll waits through the load and reaches PeerTube.
+  Reopen with data: window 0.9 s after the backend's start (6.5 s before this).
+- The starting page navigates with `location.replace(location.href)` instead of `location.reload()`: no restart, no
+  loop, whatever the hold.
+- Each window's backend runs in a sandbox of its own (own process, network and `/run` namespaces; found by the Misskey
+  migration in the same guest), so the abstract-socket owner lock and the `/proc` checks of `services.ts` did not reach
+  a backend started by a reload while the old one was still shutting down (the journal showed `removing a stale
+  postmaster.pid` after a reload). `services.ts` now comes from app-misskey-0x7C45 commit 54e4f8a: the lock is `flock()`
+  on `<dataDir>/services.lock`, the sockets are in `<dataDir>/run/`, a new owner waits (up to 10 s) for services it
+  cannot see (another sandbox's) to stop answering, every service process is gone before the lock is released; `src/server.ts` (`watchServices`) takes the services over in-process when the owner it reused stops.
+- `"multiple": false`: two windows would be two PeerTube servers on one database and one socket directory.
+
+**After (guest, fresh data directory, final build).** First open → window 2.6 s after the open (setup page; `initdb`
+~1.6 s) → password → PeerTube (first start with migrations and the installer ~9 s, the setup page waits with its own
+notice) → login → upload → published → play / seek → channel, playlist, comment → `location.reload()`: exactly one
+backend restart, no loop → quit: no PeerTube, PostgreSQL or Valkey process left → reopen: video, channel, playlist
+with its video, comment, login all there. Details and screenshots: `quality-evidence.md`, "Dopame OS guest".
+
+Where a reload's time goes (guest journal, two reloads; the first right after the uploads and comments):
+
+| step | after writes | without |
+|---|---|---|
+| SIGTERM → old backend gone (PeerTube 0.05 s, the rest PostgreSQL's shutdown checkpoint) | 1.2 s | 0.4 s |
+| new backend → front door listening | 0.07 s | 0.08 s |
+| → PostgreSQL and Valkey ready | 0.35 s | 0.3 s |
+| window back, with the starting page (after the reload) | 1.7 s | 0.8 s |
+| loading PeerTube's code (`import`, blocks the event loop; to its first log line) | ~3 s | ~3 s |
+| PeerTube's own boot (config, i18n, database, Redis) → listening (after the new start) | 5.1 s | 5.2 s |
+| page complete (after the reload, polled through `acdev eval`) | 8.0 s | 7.5 s |
+
+A second pass on the final build: 11.1 s and 9.4 s (old backend gone after 1.7 s / 0.7 s; PeerTube listening 7.4 s / 6.1 s
+after the new start). The window is back with the starting page within 1–4 s of the reload either way.
+
+Trimmed already: the services get 1.5 s (was 1 s) before SIGKILL, so a slow shutdown checkpoint is not killed and the
+next start no longer spends ~0.7 s ending a leftover postmaster; the window's request gets the starting page before
+the blocking load instead of after it (the window was gone 7–8 s before). What remains is PeerTube's own load and boot
+(~5 s), which the app cannot shorten without changing PeerTube.
+
+A reload still restarts the backend (the runtime's design): the window goes away for the restart and comes back with
+the starting page, then PeerTube. When that happens in normal use (PeerTube v8.3.2's client, searched for
+`location.reload`, `location.href =`, `location.assign`): only `location.reload()` restarts, and the client calls it
+only after the user changes the interface language or theme in Settings (`updateMyProfile` / `updateMyAnonymousProfile`
+with a reload flag). Logging out, logging in, the setup page handing over to PeerTube (`location.replace`) and the other
+full navigations (`location.href = …` to the home page, downloads with `location.assign`) do not restart the backend.
+The starting page is seen on opening the app, and after that settings change.
+
 ## Observations (no fix needed)
 
 - **Video loading.** The runtime's `<video>` fetches the whole file in one `GET` (200, 23 MB in 0.5 s for a 60 s 720p

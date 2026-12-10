@@ -39,7 +39,7 @@ all_passed() {
 }
 
 # Backend lines that are expected, each for a reason (and nothing else is allowed):
-#  - "a corrupt upload fails without crashing" uploads random bytes on purpose: PeerTube's upload validator logs the
+#  - "a corrupt upload fails without crashing" uploads text named .mp4 on purpose: PeerTube's upload validator logs the
 #    ffprobe failure ("Invalid input file in videosAddResumableValidator", its stack starts with "Error: ffprobe exited
 #    with code 1") and answers 422 "Video file unreadable.";
 #  - the same test uploads a video cut after a third of its bytes: the thumbnail is taken from the middle of the stated
@@ -73,14 +73,14 @@ check_logs() { # $1 = label, $2 = logs dir, $3 = sessions, $4 = backend starts, 
   else
     fail "$1: expected $3 session logs and $4 backend starts, found $_n and $_starts ($_missing log(s) without a start)"
   fi
-  # Every backend start listened at once with the starting page (src/backend/starting.ts), and no page load met a
+  # Every backend start listened at once with its front door (src/backend/front-door.ts), and no page load met a
   # backend that was not listening (the runtime's "Failed to fetch" page).
-  _sp=$(cat "$2"/*.log 2>/dev/null | grep -c '\[peertube#backend\] \[peertube\] starting page listening' || true)
+  _sp=$(cat "$2"/*.log 2>/dev/null | grep -c '\[peertube#backend\] \[peertube\] front door listening' || true)
   _ff=$(cat "$2"/*.log 2>/dev/null | grep -v 'peertube#backend' | grep -c 'Failed to fetch' || true)
   if [ "$_sp" -eq "$_starts" ] && [ "$_ff" = 0 ]; then
-    pass "$1: the starting page listened at each of the $_sp backend starts; no \"Failed to fetch\""
+    pass "$1: the front door listened at each of the $_sp backend starts; no \"Failed to fetch\""
   else
-    fail "$1: starting page listened $_sp times for $_starts backend starts; $_ff \"Failed to fetch\" line(s)"
+    fail "$1: front door listened $_sp times for $_starts backend starts; $_ff \"Failed to fetch\" line(s)"
   fi
   _hits=$(bad_lines "$2" '[Uu]nhandled|[Uu]ncaught|Error:')
   _allowed=$(cat "$2"/*.log 2>/dev/null | grep 'peertube#backend' | grep -cE "$allowed" || true)

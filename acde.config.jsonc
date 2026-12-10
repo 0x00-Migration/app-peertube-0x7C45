@@ -11,14 +11,19 @@
   "icon": "applications-multimedia",
   // "/": pages come from the backend (PeerTube's index.html, or the setup page on the first start).
   "entry": "/",
-  "multiple": true,
+  // One window: on Dopame OS each window has a backend of its own, and two PeerTube servers (job queues, schedulers)
+  // must not run on one database; the runtime's socket and the private sockets would also be shared. Opening the app
+  // again brings its window to the front.
+  "multiple": false,
   "size": [1280, 820],
   // public: PeerTube's web client under /client/<locale>/ (scripts/web-public.sh). The runtime loads ES modules (the
   // client's <script type="module"> chunks) only from the app's files, never from the backend; a path that is no
   // file here goes to the backend.
   "public": "vendor/web",
-  // lifetime "app": one backend for all windows, kept across reloads and navigations (PeerTube plus PostgreSQL and
-  // Valkey take seconds to start). backend.files: what the built PeerTube server, its services and the client
+  // lifetime "app": one backend kept across reloads and navigations (PeerTube plus PostgreSQL and Valkey take seconds
+  // to start) in host sessions (acdev dev / test). Dopame OS keeps one backend per window and restarts it on every
+  // location.reload(); src/backend/front-door.ts holds the reloaded page's requests until PeerTube listens again.
+  // backend.files: what the built PeerTube server, its services and the client
   // fixes read at run time; sizes in docs/superpowers/notes/2026-12-09-package.md. The setup page is bundled.
   "backend": {
     "entry": "src/server.ts",

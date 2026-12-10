@@ -31,9 +31,12 @@ describe('starting server', () => {
     await listening(s);
     const page = await fetch('http://acde.local/', { unix: sock, headers: { accept: 'text/html' } } as RequestInit);
     expect(page.status).toBe(503);
+    // Each answer closes its connection: the page's next request goes through the front door again.
+    expect(page.headers.get('connection')).toBe('close');
     const html = await page.text();
     expect(html).toContain(STARTING_MARKER);
-    expect(html).toContain('location.reload()');
+    expect(html).toContain('location.replace(location.href)');
+    expect(html).not.toContain('location.reload()');
     // It reloads only once /api/v1/config answers with something other than this placeholder's 503.
     expect(html).toContain("fetch('/api/v1/config'");
     const apiRes = await fetch('http://acde.local/api/v1/config', { unix: sock } as RequestInit);

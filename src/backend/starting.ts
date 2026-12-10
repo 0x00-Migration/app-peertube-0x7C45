@@ -1,10 +1,12 @@
-// A placeholder server for the seconds before PeerTube (or the setup page) listens. The runtime opens the window as
-// soon as the backend starts and waits only about 10 s for it to listen (found by the Misskey migration: later, the
-// window shows "http://acde.local/: Failed to fetch" and stays there). PeerTube's start (PostgreSQL, Valkey, then its
-// own boot) took 4–8 s to listen in the quality runs and up to 15 s on a first start under load, so the backend
-// listens at once with this server: pages get a small "starting" page that reloads itself once PeerTube answers, API
-// calls a 503, WebSocket upgrades are refused. When PeerTube (or the setup page) is about to listen, this server
-// closes and the next one takes the same socket.
+// A placeholder for the seconds before PeerTube (or the setup page) listens. It is served on a private socket of its
+// own; the front door (front-door.ts) pipes a connection here only after holding it for a while without the app
+// listening (a first start: PostgreSQL, Valkey, then PeerTube's own boot; 4–8 s on a restart, longer on a first start
+// under load). Pages get a small "starting" page that loads the app's page once the app answers, API calls a 503,
+// WebSocket upgrades are refused. Every answer closes its connection, so the page's next request comes through the
+// front door again (and reaches the app as soon as it listens).
+//
+// The page loads the app with location.replace(location.href), not location.reload(): on Dopame OS a reload stops
+// the window's backend and starts a new one (runtime-compat notes §8), a navigation does not.
 //
 // The page never waits silently: when the phase has not changed and nothing else has answered for NO_PROGRESS_MS (or
 // the backend cannot be reached: it exited and the runtime restarts it), it says so. src/server.ts also gives the
@@ -35,9 +37,10 @@ p{margin:0 0 4px;opacity:.75}
 <p id="slow">启动比预期慢。如果一直没有完成，请退出 PeerTube 再打开。 / This is taking longer than expected. If it does not finish, quit PeerTube and open it again.</p>
 </main>
 <script>
-// Reload only once the next server answers (not this placeholder's 503): a request that fails meanwhile (the moment
-// the socket passes on, or a backend the runtime is restarting) is tried again, instead of a reload landing on the
-// runtime's error page. No new phase for ${NO_PROGRESS_MS / 1000} s (or no answer for as long): the notice shows; a new
+// Load the app's page only once the app answers (not this placeholder's 503): a request that fails meanwhile (a
+// backend the runtime is restarting) is tried again, instead of a navigation landing on the runtime's error page.
+// A navigation, not a reload: a reload would restart the backend on Dopame OS.
+// No new phase for ${NO_PROGRESS_MS / 1000} s (or no answer for as long): the notice shows; a new
 // phase hides it again.
 (function () {
   var phase = null, changed = Date.now();
@@ -49,7 +52,7 @@ p{margin:0 0 4px;opacity:.75}
     setTimeout(function () {
       fetch('/api/v1/config', { cache: 'no-store' })
         .then(function (r) {
-          if (r.status !== 503) return location.reload();
+          if (r.status !== 503) return location.replace(location.href);
           return r.json().then(function (j) { show((j && j.phase) || ''); }, function () { show(phase); }).then(poll);
         }, function () { show(phase); poll(); });
     }, 500);
@@ -63,12 +66,11 @@ export interface StartingServer {
   readonly server: http.Server;
   // What the backend is doing now, shown on the page (e.g. "PostgreSQL / Valkey…").
   setPhase(text: string): void;
-  // Stops listening and ends every connection; resolves once the socket is free.
+  // Stops listening and ends every connection; resolves once it no longer listens.
   close(): Promise<void>;
 }
 
-// Serves the starting page; `listen` gets the server (src/server.ts: server.listen(PORT), which the runtime's preload
-// turns into its unix socket).
+// Serves the starting page; `listen` gets the server (src/server.ts: server.listen(<its private socket>)).
 export function startingServer(listen: (server: http.Server) => void): StartingServer {
   const sockets = new Set<Socket>();
   let phase = '';
@@ -76,10 +78,10 @@ export function startingServer(listen: (server: http.Server) => void): StartingS
     const wantsPage = (req.method === 'GET' || req.method === 'HEAD') && !req.url?.startsWith('/api/')
       && /text\/html|\*\/\*/.test(req.headers.accept ?? '*/*');
     if (wantsPage) {
-      res.writeHead(503, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'retry-after': '1' });
+      res.writeHead(503, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'retry-after': '1', connection: 'close' });
       res.end(req.method === 'HEAD' ? undefined : STARTING_HTML);
     } else {
-      res.writeHead(503, { 'content-type': 'application/json', 'cache-control': 'no-store', 'retry-after': '1' });
+      res.writeHead(503, { 'content-type': 'application/json', 'cache-control': 'no-store', 'retry-after': '1', connection: 'close' });
       res.end(JSON.stringify({ error: 'starting', phase }));
     }
   });

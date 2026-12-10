@@ -6,6 +6,9 @@
 <title>PeerTube：设置管理员密码 / Set the administrator password</title>
 <style>
   :root { color-scheme: light dark; --accent: #f2690d; --muted: #6b6b80; --box: rgba(127, 127, 160, 0.12); }
+  /* An explicit background: on Dopame OS a page without one shows the windows behind it through the glass. */
+  html { background: #fff; color: #222; min-height: 100%; }
+  @media (prefers-color-scheme: dark) { html { background: #1f2124; color: #ddd; } }
   body { font: 15px/1.6 system-ui, -apple-system, "Segoe UI", "Noto Sans CJK SC", "PingFang SC", sans-serif;
     max-width: 34rem; margin: 0 auto; padding: 2rem 1.25rem 3rem; }
   h1 { color: var(--accent); font-size: 1.5rem; margin: 0 0 0.75rem; }

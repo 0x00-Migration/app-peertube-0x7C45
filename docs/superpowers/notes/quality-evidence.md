@@ -13,7 +13,7 @@ the known 403 MB backend warning); `scripts/test-build.sh` (fresh clone) PASS, s
 | 数据不丢 (data kept) | e2e "posts a comment that survives restart"; `quality/stability.e2e.ts` test 1 (video, channel, playlist, comment after a full quit); the installed package after quit and reopen | pass |
 | 跑得稳 (stable, two passes) | `scripts/quality-check.sh`: e2e twice on one data directory, backend logs, page errors, leftover processes | pass (see "Flaky once" below) |
 | Review Focus | e2e "a corrupt upload fails without crashing", "french browser gets the en-US page"; stability "a 200 MB upload completes and plays" | pass; large-file memory cost documented |
-| Dopame VM | not run: the image downloaded but `acdev vm start` needs access to `/dev/vhost-vsock`, which this user lacks (left to the coordinator) | not verified |
+| Dopame VM | 2026-12-10, by hand in the Dopame OS guest (section "Dopame OS guest" below) | pass after the front-door fix (before it: endless restart loop) |
 
 ## scripts/quality-check.sh
 
@@ -30,7 +30,7 @@ What it does (about 15 minutes):
 
 Backend-log allowlist (only these two, both caused on purpose by "a corrupt upload fails without crashing"):
 
-- `"stack": "Error: ffprobe exited with code 1\n…`: random bytes uploaded as `corrupt.mp4`; PeerTube's upload
+- `"stack": "Error: ffprobe exited with code 1\n…`: text bytes uploaded as `corrupt.mp4`; PeerTube's upload
   validator logs the ffprobe failure ("Invalid input file in videosAddResumableValidator") and answers 422, shown as
   "Video file unreadable." on the page.
 - `"stack": "Error: ffmpeg exited with code 234: … Conversion failed!`: the video cut after a third of its bytes; the
@@ -131,7 +131,7 @@ quality-check: PASS
 | plays and seeks | watch page: `<video>` readyState ≥ 3 and time advancing; pointer onto the player, press in the middle of the progress bar: `seeked` at 14.98 s of 30 (≈ 40–70 ms after the press), then playing on; then `/videos/embed/<id>`: head fixes' marker present, big play button, playing |
 | creates a channel and a playlist with the video | Channels → Create video channel (Name, Display name, Save, "Video channel … created."); Playlists → Create playlist; watch page → SAVE → tick the playlist ("Video added in …"); the playlist page lists the video |
 | posts a comment that survives restart | "Add comment..." → Comment; full quit, new start on the same data: still logged in, the comment on the watch page |
-| a corrupt upload fails without crashing | random bytes → "Video file unreadable." with Retry; "Leave page" in PeerTube's own dialog, menu works; a truncated MP4 → uploaded and Published (from what is there); same backend pid, `/api/v1/config` 200, nothing unhandled |
+| a corrupt upload fails without crashing | text bytes named .mp4 → "Video file unreadable." with Retry; "Leave page" in PeerTube's own dialog, menu works; a truncated MP4 → uploaded and Published (from what is there); same backend pid, `/api/v1/config` 200, nothing unhandled |
 | french browser gets the en-US page | session with `LANG=fr_FR.UTF-8`: `navigator.language` is `fr-FR`; Browse videos in English, scripts from `/client/en-US/`; `fetch` with `Accept-Language: fr-FR` / `de` and `/fr-FR/videos/browse`: 200 and the en-US page (patch 0002) |
 
 `quality/stability.e2e.ts`:
@@ -197,8 +197,59 @@ a size limit: videos of a few hundred MB play fine; much larger ones may exhaust
 | ![data after reopen](quality-evidence/data-after-reopen.png) after a full quit and reopen: the comment, the video playing | ![large video](quality-evidence/large-video-playing.png) the 213 MB video after the seek to 110 s |
 | ![installed](quality-evidence/installed-reopened.png) the installed package (fresh clone) after quit and reopen | |
 
+## Dopame OS guest
+
+2026-12-10, `acdev vm` guest (image `dopameos-20261209-1-x86_64`, NixOS kernel 7.3.6, glibc 2.44 with nix-ld, KVM),
+acdev 1.2.3-ces.7, the package sent with `acdev push --session vm` (the session kept the earlier manifest:
+`"multiple": false` was refused by push, which wants an install for a manifest change). Bundled `postgres` 18.7,
+`valkey-server` 9.0.8, `ffmpeg` / `ffprobe` 7.0.2 all run there.
+
+Host checks on this commit's code (acdev 1.2.3-ces.7): `bun test` 83 pass / 0 fail, `acdev check` ok, `acdev build` ok,
+`scripts/quality-check.sh` **PASS** (pass 1 and pass 2: 7/7 each; stability 2/2; every log check and leftover-process
+check passed). An earlier run of the same day failed once in pass 2: the corrupt-upload test's random bytes were taken
+by ffprobe for some media and uploaded; the test now uploads fixed text.
+
+**Before the fix (commit 8558a69).** First open: 53 backend starts in about two minutes — starting page → setup page
+listens → the starting page's `location.reload()` → the runtime stops the window's backend (SIGTERM) and starts a new
+one → starting page → … (runtime-compat notes §8).
+
+**After (this commit; services.ts from app-misskey-0x7C45 54e4f8a), fresh data directory; two passes (12:00 and
+12:13), the second's numbers first:**
+
+| Step | Result (guest journal / page) |
+|---|---|
+| first open | front door listening 0.1 s after the backend's start; `initdb` ~1.6 s; setup page 3.5 s after `acdev open` (`guest-1`) |
+| set root's password | PeerTube's first start (migrations, installer) ~9 s; page ready 12.9 s after the click; the setup page waited and moved on by itself |
+| log in as root (form typed with `acdev act`) | logged in |
+| upload a 10 s MP4 | `acdev choose` cannot answer the guest's file picker (it goes through the system portal), so the file was posted by the page's own `fetch` to `/api/v1/videos/upload` (`acdev eval`) → 200; `Published` within seconds |
+| play / seek | `paused: false`, `readyState 4`; a seek to 3 s plays on from there (`guest-2`) |
+| channel, playlist (video added), comment | 200 each (API from the page) |
+| `location.reload()` right after those writes | exactly one backend restart, no loop; old backend gone 1.7 s after SIGTERM (PostgreSQL's shutdown checkpoint), window back with the starting page 2.2 s after the new start (`guest-3`), PeerTube listening 7.4 s after it, page complete 11.1 s after the reload (first pass: 8.0 s) |
+| second `location.reload()` | one restart; old backend gone 0.7 s after SIGTERM, window back 0.6 s after the new start, PeerTube 6.1 s, page complete 9.4 s (first pass: 7.5 s) |
+| quit (window closed) | `shut down cleanly`; no PeerTube, PostgreSQL or Valkey process of the app left |
+| reopen | window (starting page) 0.5 s after the backend's start, PeerTube 7.0 s, page 9.5 s after `acdev open`; video, channel, playlist with its video, comment and the login all there (`guest-4`) |
+| external link (earlier pass) | a click on a link to `https://joinpeertube.org/` → `apps.open … open-link` → Firefox opened with it; PeerTube's window stayed |
+
+Journal of both passes: no `unhandled`, `uncaught` or `Error:` line from the backend. On the reload right after the
+writes, BullMQ's flow producer (a Redis client PeerTube's own shutdown leaves open) failed to reconnect once Valkey had
+stopped; that entry is summed up as `shutdown: 1 Redis connection errors of PeerTube while the services stopped`
+(before: a full `error: Error in flow producer … connect ENOENT …/redis.sock` entry with its stack). The page logged
+one `Http failure response for …/api/v1/users/token: 400` / `PeerTubeReconnectError`: the page kept the token of the
+previous (wiped) data directory in its local storage, and PeerTube's client logged out as designed.
+
+Earlier measurements in the same guest: a probe app showed that only `location.reload()` restarts the backend
+(`location.href = …`, `assign`, `replace` do not) and that the runtime does not time out a request held for 65 s;
+an 8 s hold kept the window off the screen for 8.4 s during a reload, hence the 2 s hold and the starting page
+before PeerTube's blocking load (notes §8). PeerTube with data listens 5–9.5 s after its backend's start there; where
+a reload's time goes is in notes §8.
+
+| | |
+|---|---|
+| ![setup](quality-evidence/guest-1-setup.png) first open: the setup page | ![playing](quality-evidence/guest-2-playing.png) the uploaded video playing |
+| ![reload](quality-evidence/guest-3-reload-starting.png) 3 s after `location.reload()`: the starting page of the new backend | ![reopened](quality-evidence/guest-4-reopened.png) after quit and reopen: the comment is there |
+
 ## Not covered here
 
-- Dopame VM: skipped (above). Real Dopame desktop, external links opening the system browser: unverified (headless
-  sessions refuse `acde:open`).
+- Dopame OS guest: checked by hand (above), not with the automated suites, which run in host sessions (one backend,
+  reloads keep it).
 - Review Focus "quit while transcoding" and "backend SIGKILLed while PostgreSQL runs": not automated in this task.
