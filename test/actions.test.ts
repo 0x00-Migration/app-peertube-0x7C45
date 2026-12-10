@@ -215,6 +215,21 @@ describe('handlers', () => {
     expect(f.calls.map(c => c.url)).toEqual(['/api/v1/users/me']);
   });
 
+  test('get_status with an expired sign-in: someone is signed in, and the answer says the sign-in must be renewed', async () => {
+    const f = fakeFetch({
+      'GET /api/v1/config': () => [200, { instance: { name: 'PeerTube' }, serverVersion: '8.3.2' }],
+      'GET /api/v1/users/me': () => [401, { detail: 'expired' }],
+    });
+    const out = (await runner({ fetch: f.fetch, storage: storage(SIGNED_IN) }).run('get_status', {}, call())).output;
+    expect(out).toMatchObject({ state: 'ready', signedIn: true, sessionExpired: true, user: null });
+    expect(out.hint).toContain('expired');
+  });
+
+  test('every declared action is named as a string in the page code (acdev looks for the names in the built code)', () => {
+    const code = readFileSync(join(ROOT, 'src/client-fixes/head/60-actions.js'), 'utf8');
+    for (const a of config.actions) expect(code).toContain(`'${a.name}'`);
+  });
+
   test('an expired sign-in on the starting page is renewed with the refresh token and kept for the client', async () => {
     const st = storage(SIGNED_IN);
     const f = fakeFetch({

@@ -169,13 +169,15 @@ if [ -n "$busy" ]; then
   exit 2
 fi
 
+# One test file at a time (--workers 1): two files at once both build the project's shared acdev build when their first
+# sessions start and race on it (EEXIST / ENOTEMPTY in ~/.cache/acdev/dev/<project>.next), and run two PeerTube stacks.
 for n in 1 2; do
   t0=$(date +%s)
   dir="$out/pass$n"
   rm -rf "$dir"
   mkdir -p "$dir"
   if PEERTUBE_E2E_HOME="$home" PEERTUBE_E2E_LOGS="$dir/logs" PEERTUBE_E2E_EVIDENCE="$dir/evidence" \
-    acdev test e2e/ --timeout 300000 > "$dir/test.log" 2>&1 && all_passed "$dir/test.log"; then
+    acdev test e2e/ --workers 1 --timeout 300000 > "$dir/test.log" 2>&1 && all_passed "$dir/test.log"; then
     pass "pass $n: $(summary "$dir/test.log") ($(($(date +%s) - t0)) s)"
   else
     fail "pass $n: acdev test e2e/ failed: $(summary "$dir/test.log"); see $dir/test.log"

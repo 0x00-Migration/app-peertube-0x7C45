@@ -6,7 +6,7 @@
 //
 // Where it runs (window.__dopameActionsMode, set by the page before this script):
 //   - "app" (default): PeerTube's own pages, this file inlined by scripts/head-fixes.ts like the other head fixes. Not
-//     in the embed player's page or an <iframe>.
+//     in the embed players' pages (/videos/embed/, /video-playlists/embed/) or an <iframe>.
 //   - "starting": the "PeerTube is starting" page (src/backend/starting.ts). A call that starts the app lands here
 //     (the window opens on this page, PeerTube needs seconds more): the handler waits until PeerTube answers, then
 //     runs; the page keeps itself (no location.replace) until no call is running.
@@ -22,17 +22,18 @@
     description: 'The video: its id, UUID, short UUID, or its watch link (/w/<short UUID>)' };
   var PRIVACY = { type: 'string', enum: ['public', 'unlisted', 'private', 'internal'] };
   var COUNT = { type: 'integer', minimum: 1, maximum: 50, description: 'How many to return (default 10)' };
+  // The keys are quoted: acdev's check looks for every declared action's name, as a string, in the built code.
   var SCHEMAS = {
-    get_status: { type: 'object', properties: {}, additionalProperties: false },
-    list_videos: { type: 'object', additionalProperties: false, properties: {
+    'get_status': { type: 'object', properties: {}, additionalProperties: false },
+    'list_videos': { type: 'object', additionalProperties: false, properties: {
       scope: { type: 'string', enum: ['recent', 'mine'], description: 'recent: the newest published videos of this PeerTube; mine: the signed-in user\'s own videos, every state and privacy (default recent)' },
       count: COUNT,
       start: { type: 'integer', minimum: 0, maximum: 100000, description: 'How many to skip, for the next page (default 0)' } } },
-    search_videos: { type: 'object', additionalProperties: false, required: ['query'], properties: {
+    'search_videos': { type: 'object', additionalProperties: false, required: ['query'], properties: {
       query: { type: 'string', minLength: 1, maxLength: 200, description: 'Words to look for in titles, descriptions and tags' },
       count: COUNT } },
-    get_video: { type: 'object', additionalProperties: false, required: ['video'], properties: { video: VIDEO_REF } },
-    upload_video: { type: 'object', additionalProperties: false, required: ['file'], properties: {
+    'get_video': { type: 'object', additionalProperties: false, required: ['video'], properties: { video: VIDEO_REF } },
+    'upload_video': { type: 'object', additionalProperties: false, required: ['file'], properties: {
       file: { type: 'string', minLength: 1, maxLength: 1000, description: 'The video file, as a path inside the folder (e.g. "holiday/clip.mp4"); no absolute path, no ".."' },
       folder: { type: 'string', enum: ['videos', 'downloads'], description: 'The user\'s folder the file is in (default videos)' },
       name: { type: 'string', minLength: 3, maxLength: 120, description: 'The title (default: the file name without its extension)' },
@@ -40,24 +41,24 @@
       channel: { type: 'string', minLength: 1, maxLength: 50, description: 'The channel\'s handle or id (default: the user\'s first channel)' },
       privacy: { type: 'string', enum: ['public', 'unlisted', 'private', 'internal'], description: 'Who can see it (default private)' },
       wait: { type: 'boolean', description: 'Wait until the transcoding is done and answer its final state (default true; at most 10 minutes)' } } },
-    list_channels: { type: 'object', additionalProperties: false, properties: {
+    'list_channels': { type: 'object', additionalProperties: false, properties: {
       scope: { type: 'string', enum: ['mine', 'all'], description: 'mine: the signed-in user\'s channels; all: every channel of this PeerTube (default mine)' },
       count: COUNT } },
-    create_channel: { type: 'object', additionalProperties: false, required: ['name', 'displayName'], properties: {
+    'create_channel': { type: 'object', additionalProperties: false, required: ['name', 'displayName'], properties: {
       name: { type: 'string', minLength: 1, maxLength: 50, pattern: '^[a-z0-9_]+([a-z0-9_.-]+[a-z0-9_]+)?$', description: 'The handle: lower case letters, digits, _ (and . - inside)' },
       displayName: { type: 'string', minLength: 1, maxLength: 120 },
       description: { type: 'string', minLength: 3, maxLength: 1000 } } },
-    list_playlists: { type: 'object', additionalProperties: false, properties: { count: COUNT } },
-    create_playlist: { type: 'object', additionalProperties: false, required: ['name'], properties: {
+    'list_playlists': { type: 'object', additionalProperties: false, properties: { count: COUNT } },
+    'create_playlist': { type: 'object', additionalProperties: false, required: ['name'], properties: {
       name: { type: 'string', minLength: 1, maxLength: 120, description: 'The playlist\'s display name' },
       description: { type: 'string', minLength: 3, maxLength: 1000 },
       privacy: { type: 'string', enum: ['public', 'unlisted', 'private'], description: 'Who can see it (default private)' },
       channel: { type: 'string', minLength: 1, maxLength: 50, description: 'The channel\'s handle or id (needed for a public playlist; default for one: the user\'s first channel)' } } },
-    add_to_playlist: { type: 'object', additionalProperties: false, required: ['playlist', 'video'], properties: {
+    'add_to_playlist': { type: 'object', additionalProperties: false, required: ['playlist', 'video'], properties: {
       playlist: { type: 'string', minLength: 1, maxLength: 300, description: 'The playlist: its id, UUID, short UUID or link (/w/p/<short UUID>)' },
       video: VIDEO_REF } },
-    list_comments: { type: 'object', additionalProperties: false, required: ['video'], properties: { video: VIDEO_REF, count: COUNT } },
-    post_comment: { type: 'object', additionalProperties: false, required: ['video', 'text'], properties: {
+    'list_comments': { type: 'object', additionalProperties: false, required: ['video'], properties: { video: VIDEO_REF, count: COUNT } },
+    'post_comment': { type: 'object', additionalProperties: false, required: ['video', 'text'], properties: {
       video: VIDEO_REF,
       text: { type: 'string', minLength: 1, maxLength: 10000, description: 'The comment (Markdown)' } } }
   };
@@ -303,14 +304,23 @@
         var cfg = await call('GET', '/api/v1/config');
         var t = pt.tokens();
         var user = null;
+        var expired = false;
         if (t) {
           try {
             var u = await pt.me();
             user = { username: u.username, role: u.role && u.role.label, channels: (u.videoChannels || []).map(function (c) { return c.name; }) };
-          } catch (e) { if (!(e instanceof ActionFailure) || e.code !== 'session_expired') throw e; }
+          } catch (e) {
+            if (!(e instanceof ActionFailure) || e.code !== 'session_expired') throw e;
+            expired = true; // someone is signed in, but their sign-in has to be renewed in the window first
+          }
         }
-        return { state: 'ready', instance: cfg.instance && cfg.instance.name, version: cfg.serverVersion,
-          signedIn: !!user, user: user };
+        var out = { state: 'ready', instance: cfg.instance && cfg.instance.name, version: cfg.serverVersion,
+          signedIn: !!t, user: user };
+        if (expired) {
+          out.sessionExpired = true;
+          out.hint = 'The sign-in in the PeerTube window has expired: ask the person to use the window once (it renews it) or to sign in again.';
+        }
+        return out;
       },
 
       list_videos: async function (a, c) {
@@ -520,7 +530,7 @@
 
   // --- in the page -------------------------------------------------------------------------------------------------
   if (!/\bacde\//.test(navigator.userAgent)) return;
-  if (window.top !== window || /^\/videos\/embed\//.test(location.pathname)) return;
+  if (window.top !== window || /^\/(videos|video-playlists)\/embed\//.test(location.pathname)) return;
   var nativeFetch = window.fetch.bind(window);
   var storage = null;
   try { storage = window.localStorage; } catch (e) { /* none */ }

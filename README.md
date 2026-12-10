@@ -186,7 +186,7 @@ en-US、zh-Hans-CN 两种语言、共享资源和嵌入页，不要 `.map`，18 
 bun install --frozen-lockfile   # 第一次会构建原项目，见「安装与使用」
 bun test                        # 适配层和构建的单元测试（会真的启动随包的 PostgreSQL / Valkey，用临时目录）
 scripts/patches.sh check        # 补丁都已打上 / 能按顺序打上
-acdev test e2e/                 # 核心功能和总管调用的端到端测试，约 6 分钟
+acdev test e2e/ --workers 1     # 核心功能和总管调用的端到端测试，一次一个文件，约 7 分钟
 scripts/quality-check.sh        # 稳定性检查，约 15 分钟（见下）
 ```
 
@@ -213,7 +213,7 @@ ffmpeg 进程、运行期间项目的构建没被重建过（acdev 的每个会�
 
 **总管能调用：** 能，12 个操作（`acde.config.jsonc` 的 `actions`，下表）。总管（和其他智能体）通过 `acde:actions` 调用，开发时用
 `acdev action peertube <操作> '<JSON 参数>'`。回答它们的是页面里的 `src/client-fixes/head/60-actions.js`：和其他前端修正一样内联进 PeerTube
-的页面（嵌入播放页和 `<iframe>` 里不注册），「正在启动」页和设置页由 `src/backend/actions-script.ts` 内联同一个文件。
+的页面（视频和播放列表的嵌入播放页、`<iframe>` 里不注册），「正在启动」页和设置页由 `src/backend/actions-script.ts` 内联同一个文件。
 
 | 操作 | 做什么 | 参数（* 必填） | 标注 |
 |---|---|---|---|
@@ -234,7 +234,7 @@ ffmpeg 进程、运行期间项目的构建没被重建过（acdev 的每个会�
 
 - **用谁的身份：** 每个操作调 PeerTube 自己的 REST API（同源 `/api/v1/…`），带的是这个窗口里登录的人的令牌（PeerTube 前端自己存在本地存储里的
   `access_token`），不另开登录方式，不碰密码。没人登录时公开内容照常能读，其他操作回答 `not_signed_in`，不向 PeerTube 发请求。令牌过期时，
-  PeerTube 的页面里回答 `session_expired`（不在前端背后换令牌：换了 PeerTube 会吊销前端手里的刷新令牌，窗口就被登出）；在「正在启动」页上
+  PeerTube 的页面里回答 `session_expired`（`get_status` 回答 `signedIn: true`、`sessionExpired: true`）（不在前端背后换令牌：换了 PeerTube 会吊销前端手里的刷新令牌，窗口就被登出）；在「正在启动」页上
   （前端还没运行）用刷新令牌换新的并存回本地存储，随后打开的 PeerTube 页面接着用。
 - **不删东西：** 没有删除、修改、取消发布的操作。唯一的 `DELETE` 请求是上传中途失败时放弃这次上传自己的未完成会话（PeerTube 删掉那部分临时文件）。
 - **upload_video 只读点名的文件：** 路径必须是「视频」或「下载」文件夹里的相对路径（不许绝对路径、`.`、`..`、反斜杠和控制字符，扩展名必须是视频格式），

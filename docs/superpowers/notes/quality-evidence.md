@@ -14,7 +14,7 @@ the known 403 MB backend warning); `scripts/test-build.sh` (fresh clone) PASS, s
 | 跑得稳 (stable, two passes) | `scripts/quality-check.sh`: e2e twice on one data directory, backend logs, page errors, leftover processes | pass (see "Flaky once" below) |
 | Review Focus | e2e "a corrupt upload fails without crashing", "french browser gets the en-US page"; stability "a 200 MB upload completes and plays" | pass; large-file memory cost documented |
 | Dopame VM | 2026-12-10, by hand in the Dopame OS guest (section "Dopame OS guest" below) | pass after the front-door fix (before it: endless restart loop) |
-| 总管能调用 (actions) | `test/actions.test.ts`; `e2e/actions.e2e.ts` (in both passes of `scripts/quality-check.sh`); every action by hand in the Dopame OS guest with `acdev action --session vm` (section "总管调用" below) | pass; the system agent allowed every call without asking (rule 33) |
+| 总管能调用 (actions) | `test/actions.test.ts`; `e2e/actions.e2e.ts` (run in both passes of `scripts/quality-check.sh`; result in the section "总管调用"); every action by hand in the Dopame OS guest with `acdev action --session vm` (section "总管调用" below) | pass; the system agent allowed every call without asking (rule 33) |
 
 ## scripts/quality-check.sh
 
