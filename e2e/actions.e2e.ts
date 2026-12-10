@@ -86,6 +86,10 @@ test('every action, signed in, and what it did in the window', async () => {
     expect(up.output).toMatchObject({ name: title, state: 'Published', published: true, privacy: 'Public' });
     console.log(`upload_video: ${Date.now() - t0} ms, updates ${JSON.stringify(updates.map(u => u.kind === 'progress' ? `${u.done} ${u.text}` : u.kind))}`);
     expect(updates.some(u => u.kind === 'progress')).toBe(true);
+    // The part done is a fraction (acdev shows 0.8 as 80 %), rising, and below 1 until the transcoding is done.
+    const done = updates.filter(u => u.kind === 'progress').map(u => u.done!);
+    expect(done.every((d, i) => d >= 0 && d <= 1 && (i === 0 || d >= done[i - 1]))).toBe(true);
+    expect(done).toContain(0.8);
     const video = up.output as { id: number; shortUUID: string; watchPath: string };
     // A file outside the folder or missing: refused.
     expect((await act(session, 'upload_video', { file: `missing-${RUN}.mp4` })).error?.code).toBe('file_not_found');

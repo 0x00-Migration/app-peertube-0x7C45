@@ -1,9 +1,9 @@
 #!/bin/sh
 # The 「优秀」 stability checks, in about 11 minutes:
 #
-#   1. the end-to-end tests (e2e/, `acdev test`) twice in a row on the same data directory: pass 1 starts from an empty
-#      one (setup page, root's password), pass 2 runs on the data pass 1 left (root exists, its videos, channels,
-#      playlists and comments are there). After each pass every backend line of every app session is searched for
+#   1. the end-to-end tests (e2e/, `acdev test`: the core features and the app's actions) twice in a row on the same
+#      data directories: pass 1 starts from empty ones (setup page, root's password), pass 2 runs on the data pass 1
+#      left (root exists, its videos, channels, playlists and comments are there). After each pass every backend line of every app session is searched for
 #      "unhandled", "uncaught" and "Error:" (allowlist below), and the pages' logs for uncaught errors;
 #   2. quality/stability.e2e.ts (PEERTUBE_QUALITY=1): a video, a channel, a playlist and a comment survive a full quit;
 #      closing the last window shuts the backend down cleanly with no PostgreSQL, Valkey or ffmpeg of the data
@@ -181,9 +181,11 @@ for n in 1 2; do
     fail "pass $n: acdev test e2e/ failed: $(summary "$dir/test.log"); see $dir/test.log"
   fi
   grep -E '^(setup page shown|"E2E video|played to|embed page|truncated upload|navigator.language)' "$dir/test.log" | sed 's/^/      /' || true
-  # 7 tests, one of them ("posts a comment that survives restart") with two sessions: 8 sessions, 8 backend starts.
+  # e2e/core.e2e.ts: 7 tests, one of them ("posts a comment that survives restart") with two sessions: 8 sessions,
+  # 8 backend starts. e2e/actions.e2e.ts: 3 tests, one session each, the last with two backend starts (it closes the
+  # window, and an action starts the app again): 3 sessions, 4 backend starts.
   sessions=$(find "$dir/logs" -name '*.log' 2>/dev/null | wc -l)
-  check_logs "pass $n" "$dir/logs" 8 8 2
+  check_logs "pass $n" "$dir/logs" 11 12 2
   check_alone "pass $n" "$dir/logs"
   hits=$(page_errors "$dir/logs")
   if [ -z "$hits" ]; then pass "pass $n: no page error in the logs of $sessions app sessions"

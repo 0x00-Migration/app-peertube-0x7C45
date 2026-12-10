@@ -281,6 +281,7 @@
 
     async function waitPublished(v, call0, startPct) {
       var end = env.now() + WAIT_PUBLISHED_MS;
+      var shown = startPct; // never goes back when one transcoding job ends and the next starts at 0
       for (;;) {
         var cur = await call('GET', '/api/v1/videos/' + v.uuid, { auth: 'optional', signal: call0.signal });
         var s = cur.state ? cur.state.id : 1;
@@ -290,7 +291,8 @@
         if (env.now() > end) return cur;
         var t = await transcoding(cur, call0.signal);
         var p = t && t.progress.length ? Math.max.apply(null, t.progress) : 0;
-        call0.progress(startPct + (100 - startPct) * p / 100, 'PeerTube: ' + (cur.state && cur.state.label) + (t && t.progress.length ? ' ' + p + '%' : ''));
+        shown = Math.max(shown, Math.min(99, startPct + (100 - startPct) * p / 100));
+        call0.progress(shown, 'PeerTube: ' + (cur.state && cur.state.label) + (t && t.progress.length ? ' ' + p + '%' : ''));
         if (call0.signal && call0.signal.aborted) throw new ActionFailure('cancelled', 'cancelled');
         await env.sleep(2000);
       }
@@ -397,7 +399,7 @@
       list_channels: async function (a, c) {
         if ((a.scope || 'mine') === 'mine') {
           var u = await pt.me();
-          var r = await call('GET', '/api/v1/accounts/' + encodeURIComponent(u.username) + '/video-channels?count=' + (a.count || 50), { auth: 'required', signal: c.signal });
+          var r = await call('GET', '/api/v1/accounts/' + encodeURIComponent(u.username) + '/video-channels?sort=-createdAt&count=' + (a.count || 10), { auth: 'required', signal: c.signal });
           return { total: r.total, channels: r.data.map(channelOut) };
         }
         var all = await call('GET', '/api/v1/video-channels?sort=-createdAt&count=' + (a.count || 10), { auth: 'optional', signal: c.signal });
@@ -414,7 +416,7 @@
 
       list_playlists: async function (a, c) {
         var u = await pt.me();
-        var r = await call('GET', '/api/v1/accounts/' + encodeURIComponent(u.username) + '/video-playlists?sort=-createdAt&count=' + (a.count || 50),
+        var r = await call('GET', '/api/v1/accounts/' + encodeURIComponent(u.username) + '/video-playlists?sort=-createdAt&count=' + (a.count || 10),
           { auth: 'required', signal: c.signal });
         return { total: r.total, playlists: r.data.map(playlistOut) };
       },
@@ -466,6 +468,7 @@
 
   // Runs one action: checks the arguments, waits for PeerTube on the starting page, answers {ok, output} or {error}.
   // `call`: acde:actions' call (signal, progress); progress() only counts for longRunning actions, so it is guarded.
+  // The handlers count progress in percent; acde:actions takes the part done as a fraction (0 to 1).
   function runner(env) {
     var H = handlers(env);
     var running = 0;
@@ -486,7 +489,7 @@
     async function run(name, args, call) {
       var safeCall = {
         signal: call && call.signal,
-        progress: function (done, text) { try { if (call && call.progress) call.progress(Math.round(done), text); } catch (e) { /* not long-running */ } }
+        progress: function (done, text) { try { if (call && call.progress) call.progress(Math.max(0, Math.min(100, Math.round(done))) / 100, text); } catch (e) { /* not long-running */ } }
       };
       var schema = SCHEMAS[name];
       if (!schema || !H[name]) return fail('no_action', 'PeerTube has no action "' + name + '".');

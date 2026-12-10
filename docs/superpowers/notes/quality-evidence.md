@@ -14,6 +14,7 @@ the known 403 MB backend warning); `scripts/test-build.sh` (fresh clone) PASS, s
 | 跑得稳 (stable, two passes) | `scripts/quality-check.sh`: e2e twice on one data directory, backend logs, page errors, leftover processes | pass (see "Flaky once" below) |
 | Review Focus | e2e "a corrupt upload fails without crashing", "french browser gets the en-US page"; stability "a 200 MB upload completes and plays" | pass; large-file memory cost documented |
 | Dopame VM | 2026-12-10, by hand in the Dopame OS guest (section "Dopame OS guest" below) | pass after the front-door fix (before it: endless restart loop) |
+| 总管能调用 (actions) | `test/actions.test.ts`; `e2e/actions.e2e.ts` (in both passes of `scripts/quality-check.sh`); every action by hand in the Dopame OS guest with `acdev action --session vm` (section "总管调用" below) | pass; the system agent allowed every call without asking (rule 33) |
 
 ## scripts/quality-check.sh
 
@@ -253,6 +254,84 @@ a reload's time goes is in notes §8.
 |---|---|
 | ![setup](quality-evidence/guest-1-setup.png) first open: the setup page | ![playing](quality-evidence/guest-2-playing.png) the uploaded video playing |
 | ![reload](quality-evidence/guest-3-reload-starting.png) 3 s after `location.reload()`: the starting page of the new backend | ![reopened](quality-evidence/guest-4-reopened.png) after quit and reopen: the comment is there |
+
+## 总管调用 (the app's actions) in the Dopame OS guest
+
+2026-12-10, same guest as above (tester logged in, PeerTube data from the earlier passes, root signed in in the
+window). The build with the 12 actions and `fs.roots: ["videos", "downloads"]` was sent with `acdev push --session vm`
+(the guest already had this manifest, so push took it; `"mounted": false`, the pages reloaded); the PeerTube window was
+then closed and opened again so its backend and page run the new files. Every call is
+`acdev action peertube <name> '<json>' --session vm`; the audit id comes from the guest journal
+(`system_agent::server: audit id=…`), the decision from `acdev explain <id> --session vm`. Times are of the whole
+`acdev action` command. Calls between 18:02 and 18:05:
+
+| Call | Answer | Time |
+|---|---|---|
+| `get_status` | `ready`, signed in as `root` (Administrator), channels `root_channel`, `vm_channel`, `zongguan` | 1.5 s |
+| `list_videos {"count":3}` / `{"scope":"mine","count":3}` | the videos, newest first (`mine` with state `Published`) | 0.5 s |
+| `upload_video {"file":"zg-clip.mp4","name":"总管上传的视频 1802",…,"privacy":"public"}` (an 8 s, 247 KB MP4 put into `/home/tester/Videos` with `acdev vm push`) | `state: "Published"`, `published: true`, duration 8 | 9.7 s |
+| `search_videos {"query":"总管上传"}` | total 1: that video | 0.8 s |
+| `get_video {"video":"http://acde.local/w/77nPHy8BkzQzNZFEjiAUSZ"}` | details; files 360p and audio only | 0.6 s |
+| `list_channels {}` | 3 channels | 0.8 s |
+| `create_channel {"name":"zg_1803","displayName":"总管的频道 1803",…}` | id 35, path `/c/zg_1803` | 0.8 s |
+| `create_playlist {"name":"总管的播放列表 1803","privacy":"public","channel":"zg_1803",…}` | `Public`, 0 videos | 1.0 s |
+| `add_to_playlist {"playlist":"/w/p/9YfeT5wYF66b1dGkkcdBQ1","video":"77nPHy8BkzQzNZFEjiAUSZ"}` | added | 2.2 s |
+| `list_playlists {"count":3}` | the new playlist first, 1 video | 1.0 s |
+| `post_comment {"video":"35","text":"这条评论是总管替我发的（Dopame OS 虚拟机，18:04）"}` | comment id 35 | 1.0 s |
+| `list_comments {"video":"/w/77nPHy8BkzQzNZFEjiAUSZ"}` | that comment, by `root@acde.local` | 0.9 s |
+| `list_videos {"count":500}` | `invalid_arguments`: `count: at most 50` | 0.5 s |
+| `upload_video {"file":"../.ssh/id.mp4"}` / `{"file":"/etc/passwd.mp4"}` | `invalid_arguments` (no `..` part / not an absolute path); nothing read | 0.5 s |
+| `upload_video {"file":"nope-1805.mp4"}` | `file_not_found`: `No file "nope-1805.mp4" in the videos folder.` | 0.9 s |
+| `upload_video {"file":"notes.txt","folder":"downloads"}` | `invalid_arguments`: not a video file | 0.4 s |
+| `get_video {"video":"999999"}` | `not_found`: `PeerTube: Video not found` | 0.7 s |
+| `create_channel {"name":"zg_1803",…}` again | `rejected`, with PeerTube's own message (the name exists) | 0.7 s |
+| `delete_video` (not declared) | `no_action` from the runtime; the system agent was not asked | 0.4 s |
+| signed out: the three tokens taken out of the window's `localStorage` with `acdev eval`, put back right after | `get_status`: `signedIn: false`; `list_videos {"scope":"mine"}` and `create_playlist`: `not_signed_in` (no request sent); `list_videos {}` (public): ok; tokens back → `get_status` signed in again | 0.4–0.8 s |
+
+**Progress.** That first upload showed `progress 100%` right after the start: the handlers reported percent, but
+`acde:actions` takes the part done as a fraction (acdev prints `round(min(1, max(0, done)) * 100)%`). Fixed (the page
+now reports 0–1, never going back while transcoding jobs follow each other); after the next push an upload with no
+privacy given printed `progress 0% Starting the upload of zg-clip.mp4`, `80% Uploaded; PeerTube is processing it`,
+`80% PeerTube: To transcode`, and answered `Published`, privacy `Private` (8.5 s).
+
+**No window open.** The window closed, then `list_videos {"scope":"mine","count":2}`: the journal shows
+`apps.operate op-95: peertube is not running, started on the Agents' stage`, the backend's start, the window with the
+starting page 3.6 s later, PeerTube listening 32.5 s after the backend's start (the guest's load average was about 5
+with Misskey and Habitica running too), then the page's `GET /api/v1/users/me/videos` — which took 237 s because the
+whole guest stalled from 18:16:09 to 18:19:24 (`watchdog: BUG: soft lockup - CPU#0 stuck for 22s!`, the journal's own
+timestamps jump; the host was overloaded by other test runs and crashed later). The answer came at once when the guest
+ran again (272 s in all, `ok`), the starting page then turned into PeerTube's page, still signed in.
+
+**The system agent's decision:** every call `verdict=granted by=rule rule=33`. `acdev explain` of `get_status`
+(a-2026-12-10-000067), `upload_video` (a-2026-12-10-000070) and `post_comment` (a-2026-12-10-000078) gives the same
+facts — `app: peertube`, `app_tier: normal`, `by_person: false`, `requester_admin: true`, `risk_kind: risky` — and
+`rule 32: no: fact risk_kind is "risky", the rule wants "read_only"`, `rule 33: hit` (`{"op":"app.operate","when":
+{"risk_kind":"risky"},"tier":"low","decide":"auto","reason":"an operation the app declares, kept in the audit without
+asking"}`), `rule 34: hit … but rule 33 comes first` (the `click` rule for destructive operations), `action: auto (rule
+33)`. So in this guest an app that is not a trusted one has even its `readOnly` actions counted as `risky` (as the SDK's
+`toolRisk()` does), and those are allowed and audited without asking; none of PeerTube's actions is destructive, so
+none asks the person. `acdev approvals --session vm` afterwards: `No system confirm waits` (nothing about the `fs`
+capability either).
+
+**Journal** (`journalctl -b | grep -i peertube`, 17:50–18:20): no `unhandled` or `uncaught`; `Error:` only in one
+place, not from the actions: at 18:13:58 the window was closed while PeerTube was still loading (the push had just
+reloaded it), and PeerTube logged `Cannot close HTTP server` (`Error: Server is not running.`), then its unfinished
+start `Unable to connect to PostgreSQL database` / `Cannot start application` (`Error: connect ECONNRESET …`) as the
+services stopped; the backend then logged `shut down cleanly`, and PostgreSQL's next start found it shut down cleanly
+(README 「已知问题」). Otherwise only the SMTP notice.
+
+**After the host crash (19:00).** The host ran out of memory and rebooted, and so did the guest (its push overlay is
+not bound again after a boot). The same build was pushed again (`"mounted": true`) and PeerTube opened (its page with
+the handlers 13.0 s after `acdev open`): `get_status` signed in as root (a-2026-12-10-000112); `upload_video
+{"file":"zg-clip.mp4","privacy":"unlisted",…}` printed `0%`, `80% Uploaded; PeerTube is processing it`,
+`80% PeerTube: To transcode`, `99% PeerTube: To transcode 100%` and answered `Published`, `Unlisted` in 7.0 s
+(a-2026-12-10-000113, rule 33); the earlier video, its comment and the playlist were all still there (screenshots
+below, taken then). `acdev approvals`: none. Journal since that boot: only the SMTP notice; closing the window →
+`shut down cleanly`.
+
+| | |
+|---|---|
+| ![video](quality-evidence/guest-5-action-video.png) the video `upload_video` put up, with the comment of `post_comment` | ![playlist](quality-evidence/guest-6-action-playlist.png) the public playlist of `create_playlist` in the new channel, holding that video (`add_to_playlist`) |
 
 ## Not covered here
 

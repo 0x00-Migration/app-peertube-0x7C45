@@ -289,7 +289,8 @@ describe('handlers', () => {
     expect(a.output).toMatchObject({ id: 12, state: 'Published', published: true });
     expect(reads).toEqual([['videos', 'holiday/summer_trip.mp4', 0, 8388608], ['videos', 'holiday/summer_trip.mp4', 8388608, 100]]);
     expect(puts).toEqual([`bytes 0-8388607/${size}`, `bytes 8388608-${size - 1}/${size}`]);
-    expect(progress.map(p => p[0])).toEqual([0, 80, 80, 90]);
+    // acde:actions takes the part done as a fraction: 0.8 is shown as 80 %.
+    expect(progress.map(p => p[0])).toEqual([0, 0.8, 0.8, 0.9]);
     expect(progress.at(-1)![1]).toBe('PeerTube: To transcode 50%');
   });
 
