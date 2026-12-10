@@ -182,7 +182,11 @@ forever. The journal showed 53 backend starts in about two minutes: `SIGTERM: sh
   a backend started by a reload while the old one was still shutting down (the journal showed `removing a stale
   postmaster.pid` after a reload). `services.ts` now comes from app-misskey-0x7C45 commit 54e4f8a: the lock is `flock()`
   on `<dataDir>/services.lock`, the sockets are in `<dataDir>/run/`, a new owner waits (up to 10 s) for services it
-  cannot see (another sandbox's) to stop answering, every service process is gone before the lock is released; `src/server.ts` (`watchServices`) takes the services over in-process when the owner it reused stops.
+  cannot see (another sandbox's) to stop answering, every service process is gone before the lock is released; a backend that reuses another's services waits (up to 10 s, `ownServices` in `src/server.ts`) for that owner to stop
+  and takes them over before it loads PeerTube (PeerTube's load checks the database once and exits if it vanishes
+  then); later losses are taken over in-process by `watchServices` (PeerTube's pools reconnect once it runs), and a
+  failed takeover stops what is left and exits 1. The setup page keeps the starting page alive until PeerTube
+  listens, so the handover after the password is held or answered by it.
 - `"multiple": false`: two windows would be two PeerTube servers on one database and one socket directory.
 
 **After (guest, fresh data directory, final build).** First open → window 2.6 s after the open (setup page; `initdb`

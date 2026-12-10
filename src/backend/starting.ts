@@ -52,7 +52,8 @@ p{margin:0 0 4px;opacity:.75}
     setTimeout(function () {
       fetch('/api/v1/config', { cache: 'no-store' })
         .then(function (r) {
-          if (r.status !== 503) return location.replace(location.href);
+          if (r.ok || r.status === 409) return location.replace(location.href);
+          if (r.status !== 503) return poll();
           return r.json().then(function (j) { show((j && j.phase) || ''); }, function () { show(phase); }).then(poll);
         }, function () { show(phase); poll(); });
     }, 500);

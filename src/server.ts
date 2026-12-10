@@ -117,7 +117,13 @@ async function fatalExit(): Promise<never> {
   if (!exiting) {
     exiting = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    await Promise.race([services?.stop(), new Promise(r => { timer = setTimeout(r, SERVICES_STOP_MS + 500); })]);
+    // A start still running (also a takeover's) is aborted and waited for, so no service outlives this process's lock.
+    startAbort.abort();
+    const stopServices = (async () => {
+      const s = services ?? await servicesStart?.catch(() => undefined);
+      await s?.stop();
+    })();
+    await Promise.race([stopServices, new Promise(r => { timer = setTimeout(r, SERVICES_STOP_MS + 500); })]);
     clearTimeout(timer);
     exitNow(1);
   }
@@ -181,11 +187,35 @@ async function usersExist(s: Services): Promise<boolean> {
 
 // The services went away without stop(). On Dopame OS each window's backend runs in its own sandbox, and a page reload
 // starts the new backend while the old one may still be shutting down: the new one then reuses the old one's services
-// (services.ts: flock on <dataDir>/services.lock, sockets in <dataDir>/run/) and loses them a moment later. It takes
-// them over in this process, at the same socket paths, and PeerTube's database and Redis clients reconnect. When that
-// fails, or a service of our own exited: nothing works without them, so stop what is left and exit 1, and the runtime
-// starts the backend again.
+// (services.ts: flock on <dataDir>/services.lock, sockets in <dataDir>/run/) and loses them a moment later. Before
+// PeerTube starts, main() waits for that (ownServices). Once PeerTube runs, a backend that still loses its owner takes
+// the services over in this process, at the same socket paths, and PeerTube's database and Redis clients reconnect
+// (they do once PeerTube listens; its start itself would exit on a missing database). When that fails, or a service of
+// our own exited: nothing works without them, so stop what is left and exit 1, and the runtime starts the backend
+// again.
 const TAKEOVER_LIMIT_MS = 20_000;
+// A backend that starts while the previous one (a reload) still owns the services reuses them, and they go away within
+// that backend's shutdown (at most 2.5 s). PeerTube's own start checks the database at load and exits if it vanishes,
+// so before PeerTube starts, a reuser waits up to REUSE_SETTLE_MS for its owner to go and then owns the services
+// itself. An owner still there after that (another session of the same data) keeps being reused.
+const REUSE_SETTLE_MS = 10_000;
+async function ownServices(current: Services, restart: () => Promise<Services>): Promise<Services> {
+  if (current.owner) return current;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const reason = await Promise.race([current.lost,
+    new Promise<undefined>(r => { timer = setTimeout(r, REUSE_SETTLE_MS, undefined); })]);
+  clearTimeout(timer);
+  if (reason === undefined || shutdown.started) return current;
+  console.log(`[peertube] ${reason}: taking the services over before PeerTube starts`);
+  services = undefined;
+  servicesStart = restart();
+  const next = await servicesStart;
+  if (next.pgSocketDir !== current.pgSocketDir || next.redisSocket !== current.redisSocket) {
+    await next.stop();
+    throw new Error(`the services moved to ${next.pgSocketDir}`);
+  }
+  return next;
+}
 function watchServices(current: Services, restart: () => Promise<Services>) {
   void current.lost.then(async reason => {
     if (shutdown.started) return;
@@ -328,7 +358,8 @@ async function main() {
   const state = loadState(dir);
   // Listen at once: the runtime gives a backend about 10 s, PeerTube needs PostgreSQL, Valkey and its own boot first.
   // The front door holds the connections meanwhile. If it cannot listen, nothing can serve the window: exit 1.
-  door.server.once('error', error => {
+  door.server.on('error', error => {
+    if (door.server.listening) return void console.error('[peertube] front door:', error);
     console.error('[peertube] cannot listen on the runtime\'s socket:', error);
     void fatalExit();
   });
@@ -363,11 +394,27 @@ async function main() {
   if (reset.length) console.log(`[peertube] reset in local-production.json (HLS cannot play here): ${reset.join(', ')}`);
   Object.assign(process.env, peertubeEnv(dir));
 
-  watchServices(services, () => startServices({ ...servicesOptions, startTimeoutMs: TAKEOVER_LIMIT_MS }));
+  const restart = () => startServices({ ...servicesOptions, startTimeoutMs: TAKEOVER_LIMIT_MS });
+  try {
+    services = await ownServices(services, restart);
+  } catch (error) {
+    if (shutdown.started) return;
+    console.error(`[peertube] cannot take the services over: ${(error as Error).message}`);
+    return void await fatalExit();
+  }
+  if (shutdown.started) return;
+  watchServices(services, restart);
 
   // The database decides, not state.json: root exists once PeerTube's installer ran (even if that start ended before
   // it could be recorded), and a flag without users (a data dir whose database was reset) means setup again.
-  const hasUsers = await usersExist(services);
+  let hasUsers: boolean;
+  try {
+    hasUsers = await usersExist(services);
+  } catch (error) {
+    if (shutdown.started) return;
+    console.error(`[peertube] cannot read the users table: ${(error as Error).message}`);
+    return void await fatalExit();
+  }
   if (hasUsers !== state.adminPasswordSet) {
     state.adminPasswordSet = hasUsers;
     saveState(dir, state);
@@ -388,7 +435,7 @@ async function main() {
   setup.once('listening', () => {
     startedInTime();
     door.setApp(setupSocket);
-    void closeStarting();
+    // The starting page stays: it answers what waits too long while the setup page hands over to PeerTube.
   });
   // From the setup page's close until PeerTube listens, connections are held (then the starting page answers them:
   // PeerTube's first start runs its migrations and creates root).

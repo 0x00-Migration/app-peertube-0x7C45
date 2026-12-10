@@ -16,17 +16,21 @@
 import net from 'node:net';
 import { rmSync } from 'node:fs';
 import { join } from 'node:path';
+import { randomBytes } from 'node:crypto';
 
 // A unix socket path holds at most 107 bytes on Linux (sun_path is 108 with its NUL).
 export const SUN_PATH_MAX = 107;
 
-// A private socket for `name` in `dir` (the runtime's socket directory), or under /tmp when that path would be too
-// long. Any stale socket file of that name is removed, so listen() does not fail with EADDRINUSE.
+// A private socket for `name` in `dir` (the runtime's socket directory), or under /tmp, with a name of its own, when
+// that path would be too long. A stale socket file in `dir` is removed, so listen() does not fail with EADDRINUSE.
 export function internalSocket(dir: string, name: string): string {
-  let path = join(dir, `pt-${name}.sock`);
-  if (Buffer.byteLength(path) > SUN_PATH_MAX) path = join('/tmp', `acde-peertube-${process.pid}-${name}.sock`);
-  rmSync(path, { force: true });
-  return path;
+  const path = join(dir, `pt-${name}.sock`);
+  if (Buffer.byteLength(path) <= SUN_PATH_MAX) {
+    rmSync(path, { force: true });
+    return path;
+  }
+  // A name no other process uses (pid and a random part): nothing to remove.
+  return join('/tmp', `acde-peertube-${process.pid}-${randomBytes(4).toString('hex')}-${name}.sock`);
 }
 
 export interface FrontDoorOptions {

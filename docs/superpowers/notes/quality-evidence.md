@@ -200,8 +200,8 @@ a size limit: videos of a few hundred MB play fine; much larger ones may exhaust
 ## Dopame OS guest
 
 2026-12-10, `acdev vm` guest (image `dopameos-20261209-1-x86_64`, NixOS kernel 7.3.6, glibc 2.44 with nix-ld, KVM),
-acdev 1.2.3-ces.7, the package sent with `acdev push --session vm` (the session kept the earlier manifest:
-`"multiple": false` was refused by push, which wants an install for a manifest change). Bundled `postgres` 18.7,
+acdev 1.2.3-ces.7, the package sent with `acdev push --session vm` (`"multiple": false` was refused by push before
+the guest's restart and is live since). Bundled `postgres` 18.7,
 `valkey-server` 9.0.8, `ffmpeg` / `ffprobe` 7.0.2 all run there.
 
 Host checks on this commit's code (acdev 1.2.3-ces.7): `bun test` 83 pass / 0 fail, `acdev check` ok, `acdev build` ok,
@@ -236,6 +236,12 @@ stopped; that entry is summed up as `shutdown: 1 Redis connection errors of Peer
 (before: a full `error: Error in flow producer … connect ENOENT …/redis.sock` entry with its stack). The page logged
 one `Http failure response for …/api/v1/users/token: 400` / `PeerTubeReconnectError`: the page kept the token of the
 previous (wiped) data directory in its local storage, and PeerTube's client logged out as designed.
+
+**Re-check after the review fixes (12:37, data from above):** open with a window already up → that window, no
+second one; `location.reload()` twice → one restart each, PeerTube listening 5.5 / 5.3 s after the new start, page
+back 7.9 / 7.6 s after the reload; window closed → no process of the app left; reopen → page 10.2 s after
+`acdev open`, the video there; `acdev open` again with the window up → still one window (`"multiple": false`).
+Journal: only `PeerTube is listening`, `SIGTERM: shutting down`, `shut down cleanly` and the expected SMTP line.
 
 Earlier measurements in the same guest: a probe app showed that only `location.reload()` restarts the backend
 (`location.href = …`, `assign`, `replace` do not) and that the runtime does not time out a request held for 65 s;
