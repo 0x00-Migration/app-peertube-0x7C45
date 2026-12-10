@@ -13,6 +13,7 @@
 // whole start a deadline.
 import http from 'node:http';
 import type { Socket } from 'node:net';
+import { actionsScript } from './actions-script';
 
 export const STARTING_MARKER = 'acde-peertube-starting';
 // The page shows its "taking longer than expected" notice after this long without progress.
@@ -29,11 +30,14 @@ main{text-align:center;padding:24px;max-width:640px}
 h1{font-size:20px;font-weight:600;margin:0 0 8px}
 p{margin:0 0 4px;opacity:.75}
 #slow{display:none;margin-top:16px;opacity:1;color:#b45309}
-</style></head>
+</style>
+${actionsScript('starting')}
+</head>
 <body><main id="${STARTING_MARKER}">
 <h1>PeerTube 正在启动… / PeerTube is starting…</h1>
 <p>数据库和服务启动需要几秒钟。 / Its database and services take a few seconds to start.</p>
 <p id="phase"></p>
+<p id="actions" role="status"></p>
 <p id="slow">启动比预期慢。如果一直没有完成，请退出 PeerTube 再打开。 / This is taking longer than expected. If it does not finish, quit PeerTube and open it again.</p>
 </main>
 <script>
@@ -48,11 +52,21 @@ p{margin:0 0 4px;opacity:.75}
     if (text !== phase) { phase = text; changed = Date.now(); document.getElementById('phase').textContent = text; }
     document.getElementById('slow').style.display = Date.now() - changed > ${NO_PROGRESS_MS} ? 'block' : 'none';
   }
+  // An action of the app (60-actions.js) that started it runs on this page once PeerTube answers: the page waits for
+  // it before loading PeerTube's (a navigation would end the call), and says so.
+  function load() {
+    var a = window.__dopameActions;
+    if (a && a.busy() > 0) {
+      document.getElementById('actions').textContent = '正在处理助手的请求… / Working on a request from the assistant…';
+      return setTimeout(load, 300);
+    }
+    location.replace(location.href);
+  }
   (function poll() {
     setTimeout(function () {
       fetch('/api/v1/config', { cache: 'no-store' })
         .then(function (r) {
-          if (r.ok || r.status === 409) return location.replace(location.href);
+          if (r.ok || r.status === 409) return load();
           if (r.status !== 503) return poll();
           return r.json().then(function (j) { show((j && j.phase) || ''); }, function () { show(phase); }).then(poll);
         }, function () { show(phase); poll(); });

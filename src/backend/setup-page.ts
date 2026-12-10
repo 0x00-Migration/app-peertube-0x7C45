@@ -5,6 +5,7 @@
 // password only travels in memory.
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import template from '../setup/index.html' with { type: 'text' };
+import { actionsScript } from './actions-script';
 
 // PeerTube's limits: user.password_constraints.min_length (default 8), USERS_CONSTRAINTS_FIELDS.PASSWORD (max 50
 // characters, at most 72 bytes: bcrypt's limit).
@@ -32,7 +33,9 @@ export function checkPassword(password: unknown): PasswordCheck {
 }
 
 export function renderSetup(): string {
-  return template.replaceAll('{{MIN}}', String(PASSWORD_MIN)).replaceAll('{{MAX}}', String(PASSWORD_MAX));
+  // The app's actions answer "not_set_up" here (get_status: state "setup"), at once instead of no handler at all.
+  return template.replaceAll('{{MIN}}', String(PASSWORD_MIN)).replaceAll('{{MAX}}', String(PASSWORD_MAX))
+    .replace('{{ACTIONS}}', () => actionsScript('setup'));
 }
 
 function readBody(req: IncomingMessage): Promise<string> {
